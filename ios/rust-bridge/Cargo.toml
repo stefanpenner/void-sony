@@ -1,6 +1,6 @@
 [package]
 name = "voidsony-ios"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "VoidSony iOS static library: C99 camera UI emulator + RFC 6455 WebSocket LAN remote"
 license = "GPL-3.0-or-later"

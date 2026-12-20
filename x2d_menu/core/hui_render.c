@@ -173,11 +173,11 @@ hui_rect_t hui_layout_picker_scale_track(void) {
 }
 
 hui_rect_t hui_layout_iso_dual_card(int slot) {
-    /* Primary Dual-Gain ISO Strip (y = 148..236):
+    /* Primary Dual-Gain ISO Strip (y = 146..236):
      *   0 = LOW (244px), 1 = HIGH (244px), 2 = AUTO (112px) */
-    if (slot == 0) { hui_rect_t r = {12,  148, 244, 88}; return r; }
-    if (slot == 1) { hui_rect_t r = {264, 148, 244, 88}; return r; }
-    hui_rect_t r = {516, 148, 112, 88};
+    if (slot == 0) { hui_rect_t r = {12,  146, 244, 90}; return r; }
+    if (slot == 1) { hui_rect_t r = {264, 146, 244, 90}; return r; }
+    hui_rect_t r = {516, 146, 112, 90};
     return r;
 }
 
@@ -1697,20 +1697,14 @@ static void render_picker_scale(hui_surface_t *s, const hui_state_t *st, const h
                     }
                 }
 
-                char num_s[16];
-                hui_setting_format_index(HUI_SET_ISO, slot_vals[i], num_s, (int)sizeof(num_s));
                 if (slot_hdr[i]) {
-                    hui_rect_t hr = {cr.x + 8, cr.y + 12, cr.w - 16, 40};
-                    hui_draw_text_fit(s, HUI_FONT_VALUE_MD, HUI_FONT_BODY, hr,
+                    hui_draw_text_fit(s, HUI_FONT_TITLE, HUI_FONT_VALUE_MD, cr,
                                       HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
-                                      active ? (pal->pill_dock ? pal->accent : pal->text_primary) : pal->text_primary,
+                                      active ? (pal->pill_dock ? pal->accent : pal->text_primary) : pal->text_second,
                                       slot_hdr[i], 0);
-                    hui_rect_t vr = {cr.x + 12, cr.y + 54, cr.w - 24, 22};
-                    hui_draw_text_aligned(s, HUI_FONT_LABEL, vr,
-                                          HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
-                                          active ? pal->accent : pal->teal,
-                                          num_s, 0);
                 } else {
+                    char num_s[16];
+                    hui_setting_format_index(HUI_SET_ISO, slot_vals[i], num_s, (int)sizeof(num_s));
                     hui_draw_text_fit(s, HUI_FONT_VALUE_MD, HUI_FONT_BODY,
                                       cr, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
                                       active ? (pal->pill_dock ? pal->accent : pal->text_primary) : pal->text_second,

@@ -16,6 +16,7 @@ FACES = [
     ("HUI_FONT_BODY",     os.path.join(FONT_DIR, "Inter-SemiBold.ttf"),        20),
     ("HUI_FONT_VALUE_MD", os.path.join(FONT_DIR, "InterDisplay-SemiBold.ttf"), 28),
     ("HUI_FONT_VALUE_LG", os.path.join(FONT_DIR, "InterDisplay-SemiBold.ttf"), 56),
+    ("HUI_FONT_TITLE",    os.path.join(FONT_DIR, "InterDisplay-SemiBold.ttf"), 34),
 ]
 
 # Extra Unicode codepoints appended after ASCII 32..126
@@ -44,6 +45,11 @@ HERO_KEEP_CPS = set(ord(c) for c in ' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef
     0x00B0, 0x00B1, 0x00B7, 0x00D7,
 }
 
+# Compact 38px display-title face (uppercase + digits + basic camera delimiters) for primary sub-hero
+# cards (e.g. Dual-Gain ISO LOW / HIGH) — bridges the 28px -> 56px modular gap while keeping libHuiOverlay.so
+# comfortably inside 4 USB stage chunks.
+TITLE_KEEP_CPS = set(ord(c) for c in ' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-./:')
+
 
 def rasterize_face(name, font_path, px_size):
     font = ImageFont.truetype(font_path, px_size)
@@ -58,7 +64,12 @@ def rasterize_face(name, font_path, px_size):
 
     glyphs = []
     alpha_bytes = bytearray()
-    keep_set = HERO_KEEP_CPS if name == "HUI_FONT_VALUE_LG" else None
+    if name == "HUI_FONT_VALUE_LG":
+        keep_set = HERO_KEEP_CPS
+    elif name == "HUI_FONT_TITLE":
+        keep_set = TITLE_KEEP_CPS
+    else:
+        keep_set = None
 
     for cp in CODEPOINTS:
         ch = chr(cp)
