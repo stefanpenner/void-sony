@@ -474,12 +474,15 @@ static void test_32in_hci_ergonomics_and_bounds(void) {
         ASSERT_TRUE(rect_in_bounds(lc) && lc.h >= 56);
     }
 
-    /* Dual-Gain ISO unified slider + 4 dynamic presets + Rear/Front dial split */
+    /* Dual-Gain ISO primary cards + secondary fine/between-gain ruler + Rear/Front dial split */
     hui_state_set_overlay(&st, true);
     hui_setting_set(&st, HUI_SET_PICTURE_PROFILE, 0); /* Stills: LO=100 (4), HI=500 (11) */
     hui_setting_set(&st, HUI_SET_ISO, 10);
     hui_open_setting_modal(&st, HUI_SET_ISO);
-    hui_rect_t trk = hui_layout_picker_scale_track();
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(rect_in_bounds(hui_layout_iso_dual_card(i)));
+    }
+    hui_rect_t trk = hui_layout_iso_scale_track();
     ASSERT_TRUE(rect_in_bounds(trk));
     int cx = trk.x + trk.w / 2;
     int step = hui_layout_scale_step_px(HUI_SET_ISO);
@@ -489,10 +492,10 @@ static void test_32in_hci_ergonomics_and_bounds(void) {
     hui_handle_event(&st, tap_up);
     ASSERT_EQ(st.cam.iso_idx, 12);
 
-    /* Preset row: AUTO(0), 100(4), 500(11), 6400(22) in Stills */
-    hui_rect_t p_auto = hui_layout_picker_preset_btn(0, 4);
-    hui_rect_t p_lo   = hui_layout_picker_preset_btn(1, 4);
-    hui_rect_t p_hi   = hui_layout_picker_preset_btn(2, 4);
+    /* 1-tap LOW GAIN -> 100 (4), HIGH GAIN -> 500 (11), AUTO -> 0 */
+    hui_rect_t p_lo   = hui_layout_iso_dual_card(0);
+    hui_rect_t p_hi   = hui_layout_iso_dual_card(1);
+    hui_rect_t p_auto = hui_layout_iso_dual_card(2);
     hui_handle_event(&st, (hui_event_t){HUI_EVT_TOUCH_DOWN, p_lo.x + 20, p_lo.y + 20});
     ASSERT_EQ(st.cam.iso_idx, 4);
     ASSERT_TRUE(!hui_iso_is_between_dual_gain(&st, st.cam.iso_idx));
