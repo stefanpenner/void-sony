@@ -1717,7 +1717,7 @@
               <div class="monitor-housing hinge-4axis" id="monitorHousing">
                 <div class="lcd-well">
                   <canvas id="lcd" width="640" height="480" aria-label="VoidSony 640x480 Camera Touchscreen"></canvas>
-                  <div id="loading" class="loading-overlay">Loading hui_menu.wasm?v=a15a6490d293…</div>
+                  <div id="loading" class="loading-overlay">Loading hui_menu.wasm?v=f0835fc89129…</div>
                 </div>
               </div>
             </div>
@@ -2567,13 +2567,13 @@
     /* ── LOAD REAL C99 VOIDSONY WASM ENGINE ── */
     let wasm;
     try {
-      const resp = await fetch("./hui_menu.wasm?v=a15a6490d293", { cache: "no-cache" });
+      const resp = await fetch("./hui_menu.wasm?v=f0835fc89129", { cache: "no-cache" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const mod = await WebAssembly.instantiate(bytes, {});
       wasm = mod.instance.exports;
     } catch (err) {
-      loadingEl.textContent = `Could not load hui_menu.wasm?v=a15a6490d293 (${err.message}). Serve this folder over HTTP.`;
+      loadingEl.textContent = `Could not load hui_menu.wasm?v=f0835fc89129 (${err.message}). Serve this folder over HTTP.`;
       return;
     }
 
