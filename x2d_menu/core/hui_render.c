@@ -1700,14 +1700,16 @@ static void render_picker_scale(hui_surface_t *s, const hui_state_t *st, const h
                 char num_s[16];
                 hui_setting_format_index(HUI_SET_ISO, slot_vals[i], num_s, (int)sizeof(num_s));
                 if (slot_hdr[i]) {
-                    hui_rect_t hr = {cr.x + 12, cr.y + 10, cr.w - 24, 18};
-                    hui_draw_text_aligned(s, HUI_FONT_LABEL, hr, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
-                                          active ? pal->accent : pal->teal, slot_hdr[i], 0);
-                    hui_rect_t vr = {cr.x + 8, cr.y + 30, cr.w - 16, 48};
-                    hui_draw_text_fit(s, HUI_FONT_VALUE_LG, HUI_FONT_VALUE_MD,
-                                      vr, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
+                    hui_rect_t hr = {cr.x + 8, cr.y + 12, cr.w - 16, 40};
+                    hui_draw_text_fit(s, HUI_FONT_VALUE_MD, HUI_FONT_BODY, hr,
+                                      HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
                                       active ? (pal->pill_dock ? pal->accent : pal->text_primary) : pal->text_primary,
-                                      num_s, 0);
+                                      slot_hdr[i], 0);
+                    hui_rect_t vr = {cr.x + 12, cr.y + 54, cr.w - 24, 22};
+                    hui_draw_text_aligned(s, HUI_FONT_LABEL, vr,
+                                          HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
+                                          active ? pal->accent : pal->teal,
+                                          num_s, 0);
                 } else {
                     hui_draw_text_fit(s, HUI_FONT_VALUE_MD, HUI_FONT_BODY,
                                       cr, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
