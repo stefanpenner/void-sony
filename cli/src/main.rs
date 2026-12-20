@@ -6,7 +6,7 @@ use voidsony::pins::{
     DEFAULT_BODY_ID,
 };
 use voidsony::senser::{SimCamera, Transport};
-use voidsony::{load_cached_sha, resolve_live_body, run_plan_with_log, usb};
+use voidsony::{link, load_cached_sha, resolve_live_body, run_plan_with_log, usb};
 
 fn usage() {
     println!(
@@ -23,11 +23,17 @@ COMMANDS:
   install       Load VoidSony into camera RAM (zero flash writes; 10 s battery pull = stock)
   revert        Restore stock Sony firmware in RAM without rebooting
   list          Show connected Sony USB devices (sends nothing)
+  remote        Control a LAN-linked camera, inspect state, or download photos (O_RDONLY)
+  watch         Watch x2d_menu/core/ and hot-reload compiled UI .so over VoidSony Link
 
 OPTIONS:
-  --body <id>             Target camera body (e.g. a1m2_400, a1_400, a7r5_400, or aliases:
-                          a1ii, a1, a7rv; use '--body all' with --dry-run to test every body).
+  --body <id>             Target camera body (e.g. a1m2_400, a9m3_400, a7r5_400, fx2_101;
+                          use '--body all' with --dry-run to test every body).
                           If omitted on live USB, auto-detects from USB product descriptor.
+  --url <link-url>        VoidSony Link URL for remote/watch (e.g. http://192.168.1.42:4242/#t=...)
+  --token <tok>           Optional separate bearer token if not embedded in --url
+  --native                For `watch`: compile native host UI module instead of Sony AArch64
+  --out <dir>             For `remote photos`: download directory (default: ./voidsony_photos)
   --dry-run               Run the full guarded session against the built-in simulated camera
   -y, --yes               Skip interactive confirmation prompt
   --clear-result <sha256> Explicitly clear a prior result file matching this SHA-256
@@ -139,6 +145,78 @@ fn run() -> Result<(), String> {
     }
     if cmd == "bodies" {
         print_bodies();
+        return Ok(());
+    }
+    if cmd == "watch" || cmd == "remote" {
+        let mut url: Option<String> = None;
+        let mut tok: Option<String> = None;
+        let mut native = false;
+        let mut out_dir = std::path::PathBuf::from("voidsony_photos");
+        let mut action: Option<String> = None;
+        while let Some(a) = args.next() {
+            match a.as_str() {
+                "--url" | "-u" => url = Some(args.next().ok_or("--url requires a URL")?),
+                "--token" | "-t" => tok = Some(args.next().ok_or("--token requires a value")?),
+                "--native" => native = true,
+                "--out" | "-o" => {
+                    out_dir = std::path::PathBuf::from(args.next().ok_or("--out requires a dir")?);
+                }
+                "-h" | "--help" => {
+                    usage();
+                    return Ok(());
+                }
+                other if !other.starts_with('-') && action.is_none() => {
+                    action = Some(other.to_string());
+                }
+                other => return Err(format!("unknown option for {cmd}: {other}")),
+            }
+        }
+        let target = link::LinkTarget::parse(
+            url.as_deref()
+                .ok_or("pass --url http://<camera-ip>:4242/#t=<token>")?,
+            tok.as_deref(),
+        )?;
+        if cmd == "watch" {
+            let cwd = env::current_dir().map_err(|e| e.to_string())?;
+            return link::run_watch_loop(&target, &cwd, native);
+        }
+        match action.as_deref().unwrap_or("state") {
+            "state" => {
+                let st = link::fetch_state(&target)?;
+                println!(
+                    "{} ({}, fw {})  mode={}  {}  {}  ISO {}  {}  {}  {}  bat={}%  shots={}  layout={}  theme={}  ui={}",
+                    st.model, st.code, st.fw, st.mode, st.shutter, st.aperture, st.iso,
+                    st.ev, st.wb, st.af, st.battery, st.shots, st.layout_name, st.theme_name, st.ui_sha
+                );
+            }
+            "capture" | "shot" => {
+                link::send_cmd_json(&target, r#"{"op":"capture"}"#)?;
+                println!("Shutter triggered on {}", target.addr());
+            }
+            "rec" => {
+                link::send_cmd_json(&target, r#"{"op":"rec"}"#)?;
+                println!("REC toggled on {}", target.addr());
+            }
+            "photos" | "media" => {
+                let files = link::list_media(&target)?;
+                if files.is_empty() {
+                    println!("No photos reported by {}.", target.addr());
+                } else {
+                    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+                    for f in files {
+                        let data = link::download_media(&target, &f.name)?;
+                        let dst = out_dir.join(&f.name);
+                        std::fs::write(&dst, &data).map_err(|e| e.to_string())?;
+                        println!("Downloaded {} ({} B) -> {}", f.name, data.len(), dst.display());
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unknown remote action '{other}' (expected: state, capture, rec, photos)"
+                ));
+            }
+        }
         return Ok(());
     }
 

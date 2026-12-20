@@ -3012,9 +3012,15 @@ pub fn run_app() {
         let log_brush = CreateSolidBrush(c(C_BG));
         let bridge = InstallerBridge::new();
 
+        let mut emu = Emulator::new();
+        if let Ok(url) = std::env::var("VOIDSONY_LINK_URL") {
+            if !url.trim().is_empty() {
+                let _ = emu.connect_link(&url);
+            }
+        }
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(WinState {
-                emu: Emulator::new(),
+                emu,
                 bridge,
                 selected_body: DEFAULT_BODY_ID,
                 has_interacted: false,

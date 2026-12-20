@@ -75,6 +75,24 @@ static char             g_last_shot_meta[96];
 /* Last backend log message (null-terminated ASCII) */
 static char     g_last_log[128];
 static uint32_t g_log_seq = 0;
+static void   (*g_apply_cb)(int setting_id, int value) = NULL;
+
+/* Outbound change ring buffer (zero-import WASM bridge for browser remote) */
+#define HUI_WEB_CHG_CAP 32
+static int32_t  g_chg_ids[HUI_WEB_CHG_CAP];
+static int32_t  g_chg_vals[HUI_WEB_CHG_CAP];
+static uint32_t g_chg_head = 0;
+static uint32_t g_chg_tail = 0;
+
+static void push_outbound_change(int id, int value) {
+    uint32_t next = (g_chg_tail + 1u) % HUI_WEB_CHG_CAP;
+    if (next == g_chg_head) {
+        g_chg_head = (g_chg_head + 1u) % HUI_WEB_CHG_CAP; /* drop oldest */
+    }
+    g_chg_ids[g_chg_tail]  = (int32_t)id;
+    g_chg_vals[g_chg_tail] = (int32_t)value;
+    g_chg_tail = next;
+}
 
 static void set_log_str(const char *s) {
     hui_str_copy(g_last_log, (int)sizeof(g_last_log), s);
@@ -90,6 +108,10 @@ static bool web_apply_setting(void *ctx, hui_setting_id_t id, int value) {
     hui_str_cat(buf, (int)sizeof(buf), " = ");
     hui_str_cat(buf, (int)sizeof(buf), val_s);
     set_log_str(buf);
+    push_outbound_change((int)id, value);
+    if (g_apply_cb) {
+        g_apply_cb((int)id, value);
+    }
     return true;
 }
 
@@ -1307,4 +1329,87 @@ WASM_EXPORT int hui_web_hover_test(int x, int y) {
     }
 
     return 0;
+}
+
+/* ---- Hosted Remote-Control Reconciliation Hooks (iOS / macOS / Windows) ---- */
+
+WASM_EXPORT void hui_web_set_apply_cb(void (*cb)(int setting_id, int value)) {
+    g_apply_cb = cb;
+}
+
+WASM_EXPORT void hui_web_sync_remote_setting(int setting_id, int value) {
+    if (setting_id < 0 || setting_id >= (int)HUI_SET_COUNT) return;
+    hui_setting_set_silent(&g_st, (hui_setting_id_t)setting_id, value);
+}
+
+WASM_EXPORT int hui_web_get_setting_val(int setting_id) {
+    if (setting_id < 0 || setting_id >= (int)HUI_SET_COUNT) return 0;
+    return hui_setting_get(&g_st, (hui_setting_id_t)setting_id);
+}
+
+WASM_EXPORT void hui_web_set_remote_status(int active, int connected, int rtt_ms,
+                                           uint64_t pending_lo, uint64_t pending_hi,
+                                           int ack_flash) {
+    bool changed = (g_st.remote_active != (active != 0)) ||
+                   (g_st.remote_connected != (connected != 0)) ||
+                   (g_st.remote_pending_lo != pending_lo) ||
+                   (g_st.remote_pending_hi != pending_hi);
+    g_st.remote_active     = (active != 0);
+    g_st.remote_connected  = (connected != 0);
+    g_st.remote_rtt_ms     = rtt_ms;
+    g_st.remote_pending_lo = pending_lo;
+    g_st.remote_pending_hi = pending_hi;
+    if (ack_flash) {
+        g_st.remote_ack_ticks = 6;
+        changed = true;
+    }
+    if (changed) g_st.dirty = true;
+}
+
+WASM_EXPORT void hui_web_set_remote_status32(int active, int connected, int rtt_ms,
+                                             uint32_t p0, uint32_t p1, uint32_t p2,
+                                             int ack_flash) {
+    uint64_t lo = (uint64_t)p0 | ((uint64_t)p1 << 32);
+    uint64_t hi = (uint64_t)p2;
+    hui_web_set_remote_status(active, connected, rtt_ms, lo, hi, ack_flash);
+}
+
+WASM_EXPORT int hui_web_poll_change_id(void) {
+    if (g_chg_head == g_chg_tail) return -1;
+    return (int)g_chg_ids[g_chg_head];
+}
+
+WASM_EXPORT int hui_web_poll_change_val(void) {
+    if (g_chg_head == g_chg_tail) return 0;
+    return (int)g_chg_vals[g_chg_head];
+}
+
+WASM_EXPORT void hui_web_pop_change(void) {
+    if (g_chg_head != g_chg_tail) {
+        g_chg_head = (g_chg_head + 1u) % HUI_WEB_CHG_CAP;
+    }
+}
+
+WASM_EXPORT void hui_web_clear_changes(void) {
+    g_chg_head = g_chg_tail = 0;
+}
+
+WASM_EXPORT void hui_web_sync_remote_telemetry(int battery_pct, int shoot_mode,
+                                               uint32_t focus_pos, int recording,
+                                               int playback, uint32_t shots) {
+    if (battery_pct >= 0 && battery_pct <= 100 && g_st.cam.battery_pct != battery_pct) {
+        g_st.cam.battery_pct = battery_pct;
+        g_st.dirty = true;
+    }
+    if (shoot_mode >= 0 && shoot_mode <= 4 && (int)g_st.cam.shoot_mode != shoot_mode) {
+        g_st.cam.shoot_mode = (hui_shoot_mode_t)shoot_mode;
+        g_st.dirty = true;
+    }
+    if (g_st.cam.focus_pos != (uint16_t)focus_pos) {
+        g_st.cam.focus_pos = (uint16_t)focus_pos;
+        g_st.dirty = true;
+    }
+    g_recording  = (recording != 0);
+    g_playback   = (playback != 0);
+    g_shot_count = shots;
 }

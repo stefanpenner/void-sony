@@ -1,0 +1,18 @@
+[package]
+name = "voidsony-ios"
+version = "0.4.0"
+edition = "2021"
+description = "VoidSony iOS static library: C99 camera UI emulator + RFC 6455 WebSocket LAN remote"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "voidsony_ios"
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+sha2 = "0.10"
+zune-jpeg = "0.4"
+
+[build-dependencies]
+cc = "1.2"

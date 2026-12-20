@@ -262,6 +262,7 @@ typedef enum {
     HUI_SET_CONTROLS_DIALS,
     HUI_SET_CONNECTIVITY,
     HUI_SET_CAMERA_SAFETY,
+    HUI_SET_LINK_REMOTE,  /* Opt-in VoidSony Link LAN WebSocket remote (OFF by default) */
 
     HUI_SET_COUNT
 } hui_setting_id_t;
@@ -483,6 +484,7 @@ typedef struct {
     int hui_trigger_idx;
     int dial_lock;
     int wifi_on;
+    int link_remote_on;      /* Opt-in VoidSony Link LAN WebSocket server (0=OFF default, 1=ON) */
     int usb_mode_idx;
     int auto_pwr_temp_idx;
     int focus_pull_idx;

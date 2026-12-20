@@ -22,6 +22,7 @@
  *     until the read-only recon probe confirms exact live enum values on hardware.
  *   - Cleanly detaches OSD lock and hides overlay when hui_xr_shutdown() is called.
  */
+#define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -32,6 +33,12 @@
 #include "../../core/hui_state.h"
 #include "../../core/hui_input.h"
 #include "../../core/hui_render.h"
+#ifndef HUI_ENABLE_LINK
+#define HUI_ENABLE_LINK 1
+#endif
+#if HUI_ENABLE_LINK
+#include "hui_link_tcb.h"
+#endif
 
 #ifndef HUI_ENABLE_LIVE_WRITES
 #define HUI_ENABLE_LIVE_WRITES 0
@@ -1111,6 +1118,14 @@ static bool xr_apply_setting(void *ctx, hui_setting_id_t setting_id, int value)
     /* STRICT SAFETY (AGENTS.md): Never invoke storage/format operations from hardware code. */
     if (setting_id == HUI_SET_STORAGE_INFO) return false;
 
+#if HUI_ENABLE_LINK
+    if (setting_id == HUI_SET_LINK_REMOTE) {
+        extern void xr_link_request_desired(int want);
+        xr_link_request_desired(value ? 1 : 0);
+        return true;
+    }
+#endif
+
 #if HUI_ENABLE_LIVE_WRITES
     /* Verified zero-Backup_write* public model_api RAM setters (all 6-hop BFS audited). */
     if (rt->appfw_base && rt->appfw_guards_ok && rt->grm_present) {
@@ -1302,6 +1317,7 @@ static void xr_on_exit_to_stock(void *ctx)
 static volatile int g_ui_lock = 0;
 static uint32_t     g_hui_owned_key = 0;
 static bool         g_hui_owned_touch = false;
+static int          g_local_drag_busy = 0;
 
 static inline void xr_lock(void) {
     while (__atomic_test_and_set(&g_ui_lock, __ATOMIC_ACQUIRE)) {
@@ -1312,6 +1328,362 @@ static inline void xr_lock(void) {
 static inline void xr_unlock(void) {
     __atomic_clear(&g_ui_lock, __ATOMIC_RELEASE);
 }
+
+static inline void xr_update_local_drag_busy(void) {
+    int busy = g_hui.dragging_scale ? 1 : 0;
+#if HUI_ENABLE_LIVE_WRITES
+    if (g_drag_hw_pending) busy = 1;
+#endif
+    __atomic_store_n(&g_local_drag_busy, busy, __ATOMIC_RELEASE);
+}
+
+#if HUI_ENABLE_LINK
+/* ---- Opt-in RAM-Only VoidSony Link TCB Adapter (VLK1, OFF by default) ----
+ * Invariants (docs/specs/VOIDSONY_LINK_TCB_SPEC.md):
+ * - Network worker NEVER acquires xr_lock(), NEVER calls xr_render_and_blit(),
+ *   NEVER reads/writes g_hui, and NEVER calls generic xr_apply_setting().
+ * - Only guarded 5-instruction readback accessors and allowlisted native
+ *   MODEL_DATA_LOCK-serialized setters are reachable from the TCB.
+ * - Local drag (dragging_scale || g_drag_hw_pending) returns VLK_RES_BUSY.
+ */
+static int g_link_desired = 0;
+
+void xr_link_request_desired(int want) {
+    __atomic_store_n(&g_link_desired, want ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+static uint32_t xr_vlk_body_tag(void) {
+    const char *s = HUI_BODY_TAG_STR;
+    uint32_t t = 0;
+    for (int i = 0; i < 4 && s[i]; ++i) {
+        t |= ((uint32_t)(uint8_t)s[i]) << (i * 8);
+    }
+    return t;
+}
+
+static uint32_t xr_vlk_fw_ver(void) {
+    const char *s = HUI_BODY_FW_VERSION_STR;
+    uint32_t maj = 0, min = 0;
+    while (*s >= '0' && *s <= '9') { maj = maj * 10u + (uint32_t)(*s++ - '0'); }
+    if (*s == '.') {
+        s++;
+        while (*s >= '0' && *s <= '9') { min = min * 10u + (uint32_t)(*s++ - '0'); }
+    }
+    return maj * 100u + min;
+}
+
+static void xr_vlk_sample_state(void *ctx, vlk_telemetry_t *out) {
+    const xr_runtime_t *rt = (const xr_runtime_t *)ctx;
+    out->body_tag      = xr_vlk_body_tag();
+    out->fw_ver        = xr_vlk_fw_ver();
+    out->battery       = 0u;
+    out->mode          = 0xFFu;
+    out->valid_mask    = 0u;
+    out->shutter_idx   = -1;
+    out->aperture_idx  = -1;
+    out->lens_f_min    = -1;
+    out->lens_f_max    = -1;
+    out->wb_kelvin_idx = -1;
+    out->focus_pos     = 0u;
+    out->lcd_bright    = -1;
+
+    if (!rt || !rt->appfw_base || !rt->appfw_guards_ok) return;
+
+    pfn_sysmode_acc fn_sm = (pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_SYSTEM_MODE);
+    uint32_t *pmode = fn_sm();
+    if (pmode) {
+        if (*pmode == HUI_BODY_SYSMODE_STILLS)        { out->mode = 0u; out->valid_mask |= VLK_VALID_MODE; }
+        else if (*pmode == HUI_BODY_SYSMODE_MOVIE)    { out->mode = 1u; out->valid_mask |= VLK_VALID_MODE; }
+        else if (*pmode == HUI_BODY_SYSMODE_PLAYBACK) { out->mode = 2u; out->valid_mask |= VLK_VALID_MODE; }
+    }
+
+    if (!rt->grm_present) return;
+
+#if HUI_BODY_HAS_ACC_BATTERY
+    if (guard_match2(rt->appfw_base, HUI_BODY_APPFW_ACC_BATTERY,
+                     HUI_BODY_GUARD_ACC_BATTERY_W0, HUI_BODY_GUARD_ACC_BATTERY_W1)) {
+        uint32_t *pbat = ((pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_BATTERY))();
+        if (pbat && *pbat > 0u && *pbat <= 100u) {
+            out->battery = (uint8_t)(*pbat);
+            out->valid_mask |= VLK_VALID_BATTERY;
+        }
+    }
+#endif
+#if HUI_BODY_HAS_ACC_SHUTTER_SPD
+    if (guard_match2(rt->appfw_base, HUI_BODY_APPFW_ACC_SHUTTER_SPD,
+                     HUI_BODY_GUARD_ACC_SHUTTER_SPD_W0, HUI_BODY_GUARD_ACC_SHUTTER_SPD_W1)) {
+        const volatile uint32_t *ps = ((pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_SHUTTER_SPD))();
+        if (ps) {
+            int si = match_shutter(ps[0], ps[1]);
+            if (si >= 0) {
+                out->shutter_idx = (int16_t)si;
+                out->valid_mask |= VLK_VALID_SHUTTER;
+            }
+        }
+    }
+#endif
+#if HUI_BODY_HAS_ACC_F_NUMBER
+    if (guard_match2(rt->appfw_base, HUI_BODY_APPFW_ACC_F_NUMBER,
+                     HUI_BODY_GUARD_ACC_F_NUMBER_W0, HUI_BODY_GUARD_ACC_F_NUMBER_W1)) {
+        const volatile uint16_t *pf = (const volatile uint16_t *)((pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_F_NUMBER))();
+        if (pf && *pf >= 100u && *pf <= 3200u) {
+            out->aperture_idx = (int16_t)match_f100(*pf);
+            out->valid_mask |= VLK_VALID_APERTURE;
+        }
+    }
+#endif
+#if HUI_BODY_HAS_ACC_F_NUM_MIN && HUI_BODY_HAS_ACC_F_NUM_MAX
+    if (guard_match2(rt->appfw_base, HUI_BODY_APPFW_ACC_F_NUM_MIN,
+                     HUI_BODY_GUARD_ACC_F_NUM_MIN_W0, HUI_BODY_GUARD_ACC_F_NUM_MIN_W1) &&
+        guard_match2(rt->appfw_base, HUI_BODY_APPFW_ACC_F_NUM_MAX,
+                     HUI_BODY_GUARD_ACC_F_NUM_MAX_W0, HUI_BODY_GUARD_ACC_F_NUM_MAX_W1)) {
+        const volatile uint16_t *pmin = (const volatile uint16_t *)((pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_F_NUM_MIN))();
+        const volatile uint16_t *pmax = (const volatile uint16_t *)((pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_F_NUM_MAX))();
+        if (pmin && pmax && *pmin >= 100u && *pmax <= 3200u && *pmin <= *pmax) {
+            out->lens_f_min = (int16_t)match_f100(*pmin);
+            out->lens_f_max = (int16_t)match_f100(*pmax);
+            out->valid_mask |= VLK_VALID_LENS_BOUNDS;
+        }
+    }
+#endif
+#if HUI_BODY_HAS_ACC_WB_TEMP_IDX
+    if (guard_match2(rt->appfw_base, HUI_BODY_APPFW_ACC_WB_TEMP_IDX,
+                     HUI_BODY_GUARD_ACC_WB_TEMP_IDX_W0, HUI_BODY_GUARD_ACC_WB_TEMP_IDX_W1)) {
+        uint32_t *pwb = ((pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_WB_TEMP_IDX))();
+        if (pwb && *pwb <= 74u) {
+            out->wb_kelvin_idx = (int16_t)(*pwb);
+            out->valid_mask |= VLK_VALID_WB_KELVIN;
+        }
+    }
+#endif
+#if HUI_BODY_HAS_ACC_NORM_FOCUS_POS
+    if (guard_match2(rt->appfw_base, HUI_BODY_APPFW_ACC_NORM_FOCUS_POS,
+                     HUI_BODY_GUARD_ACC_NORM_FOCUS_POS_W0, HUI_BODY_GUARD_ACC_NORM_FOCUS_POS_W1)) {
+        const volatile uint16_t *pfp = (const volatile uint16_t *)((pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_NORM_FOCUS_POS))();
+        if (pfp) {
+            out->focus_pos = *pfp;
+            out->valid_mask |= VLK_VALID_FOCUS_POS;
+        }
+    }
+#endif
+#if HUI_BODY_HAS_ACC_LCD_BRIGHT
+    if (guard_match2(rt->appfw_base, HUI_BODY_APPFW_ACC_LCD_BRIGHT,
+                     HUI_BODY_GUARD_ACC_LCD_BRIGHT_W0, HUI_BODY_GUARD_ACC_LCD_BRIGHT_W1)) {
+        uint32_t *pbr = ((pfn_sysmode_acc)(rt->appfw_base + HUI_BODY_APPFW_ACC_LCD_BRIGHT))();
+        if (pbr && *pbr <= 4u) {
+            out->lcd_bright = (int16_t)(*pbr);
+            out->valid_mask |= VLK_VALID_LCD_BRIGHT;
+        }
+    }
+#endif
+}
+
+#if HUI_ENABLE_LIVE_WRITES
+static bool xr_vlk_call_api1(uint64_t base, uint64_t va, uint32_t w0, uint32_t w1,
+                             void **api, int32_t arg) {
+    if (!va || !guard_match2(base, va, w0, w1)) return false;
+    ((pfn_api_i32)(base + va))(api, arg);
+    return true;
+}
+#endif
+
+static vlk_result_t xr_vlk_exec_cmd(void *ctx, const vlk_cmd_t *cmd) {
+    const xr_runtime_t *rt = (const xr_runtime_t *)ctx;
+    if (!cmd) return VLK_RES_INVALID;
+
+    if (cmd->op == VLK_OP_PING) {
+        return (cmd->arg0 == 0 && cmd->arg1 == 0) ? VLK_RES_OK : VLK_RES_INVALID;
+    }
+
+    if (cmd->op == VLK_OP_STEP_RELATIVE) {
+        if (cmd->arg1 < -12 || cmd->arg1 > 12 || cmd->arg1 == 0) return VLK_RES_INVALID;
+        if (cmd->arg0 < VLK_TGT_SHUTTER || cmd->arg0 > VLK_TGT_CREATIVE_LOOK) return VLK_RES_UNSUPPORTED;
+        if (__atomic_load_n(&g_local_drag_busy, __ATOMIC_ACQUIRE)) return VLK_RES_BUSY;
+#if HUI_ENABLE_LIVE_WRITES
+        if (!rt || !rt->appfw_base || !rt->appfw_guards_ok || !rt->grm_present) return VLK_RES_UNAVAILABLE;
+        uint64_t base = rt->appfw_base;
+        void *api_obj = (void *)(base + HUI_BODY_APPFW_MODEL_API_SINGLETON);
+        int32_t delta = cmd->arg1;
+        switch (cmd->arg0) {
+            case VLK_TGT_SHUTTER:
+#if HUI_BODY_HAS_SET_API_SET_SHUT_DRIVE
+                if (guard_match2(base, HUI_BODY_APPFW_API_SET_SHUT_DRIVE,
+                                 HUI_BODY_GUARD_SET_API_SET_SHUT_DRIVE_W0, HUI_BODY_GUARD_SET_API_SET_SHUT_DRIVE_W1)) {
+                    ((pfn_api_i32_i32)(base + HUI_BODY_APPFW_API_SET_SHUT_DRIVE))(&api_obj, delta, 0);
+                    return VLK_RES_OK;
+                }
+#endif
+                return VLK_RES_UNAVAILABLE;
+            case VLK_TGT_APERTURE: {
+                vlk_telemetry_t tel;
+                xr_vlk_sample_state(ctx, &tel);
+                if ((tel.valid_mask & (VLK_VALID_APERTURE | VLK_VALID_LENS_BOUNDS)) !=
+                    (VLK_VALID_APERTURE | VLK_VALID_LENS_BOUNDS) ||
+                    tel.lens_f_min < 0 || tel.lens_f_max < tel.lens_f_min ||
+                    tel.aperture_idx < tel.lens_f_min || tel.aperture_idx > tel.lens_f_max) {
+                    return VLK_RES_UNAVAILABLE;
+                }
+                int32_t target = (int32_t)tel.aperture_idx + delta;
+                if (target < tel.lens_f_min) target = tel.lens_f_min;
+                if (target > tel.lens_f_max) target = tel.lens_f_max;
+                int32_t eff = target - (int32_t)tel.aperture_idx;
+                if (eff == 0) return VLK_RES_OK;
+#if HUI_BODY_HAS_SET_API_SET_IRIS_DRIVE
+                return xr_vlk_call_api1(base, HUI_BODY_APPFW_API_SET_IRIS_DRIVE,
+                                        HUI_BODY_GUARD_SET_API_SET_IRIS_DRIVE_W0,
+                                        HUI_BODY_GUARD_SET_API_SET_IRIS_DRIVE_W1,
+                                        &api_obj, eff) ? VLK_RES_OK : VLK_RES_UNAVAILABLE;
+#else
+                return VLK_RES_UNAVAILABLE;
+#endif
+            }
+            case VLK_TGT_ISO:
+            case VLK_TGT_EV:
+            case VLK_TGT_WB_MODE:
+            case VLK_TGT_AF_AREA:
+            case VLK_TGT_CREATIVE_LOOK: {
+                size_t idx = (size_t)(cmd->arg0 - VLK_TGT_ISO);
+                if (idx >= sizeof(k_step_apis) / sizeof(k_step_apis[0])) return VLK_RES_UNSUPPORTED;
+                const step_api_t *sa = &k_step_apis[idx];
+                bool ok = (delta > 0)
+                    ? xr_vlk_call_api1(base, sa->next_va, sa->next_w0, sa->next_w1, &api_obj, delta)
+                    : xr_vlk_call_api1(base, sa->prev_va, sa->prev_w0, sa->prev_w1, &api_obj, delta);
+                return ok ? VLK_RES_OK : VLK_RES_UNAVAILABLE;
+            }
+            default:
+                return VLK_RES_UNSUPPORTED;
+        }
+#else
+        (void)rt;
+        return VLK_RES_UNAVAILABLE;
+#endif
+    }
+
+    if (cmd->op == VLK_OP_SET_ABSOLUTE) {
+        if (cmd->arg0 == VLK_TGT_WB_KELVIN) {
+            if (cmd->arg1 < 0 || cmd->arg1 > 74) return VLK_RES_INVALID;
+            if (__atomic_load_n(&g_local_drag_busy, __ATOMIC_ACQUIRE)) return VLK_RES_BUSY;
+#if HUI_ENABLE_LIVE_WRITES && HUI_BODY_HAS_SET_API_SET_WB_TEMP
+            if (!rt || !rt->appfw_base || !rt->appfw_guards_ok || !rt->grm_present) return VLK_RES_UNAVAILABLE;
+            uint64_t base = rt->appfw_base;
+            void *api_obj = (void *)(base + HUI_BODY_APPFW_MODEL_API_SINGLETON);
+            return xr_vlk_call_api1(base, HUI_BODY_APPFW_API_SET_WB_TEMP,
+                                    HUI_BODY_GUARD_SET_API_SET_WB_TEMP_W0,
+                                    HUI_BODY_GUARD_SET_API_SET_WB_TEMP_W1,
+                                    &api_obj, 2500 + cmd->arg1 * 100) ? VLK_RES_OK : VLK_RES_UNAVAILABLE;
+#else
+            (void)rt;
+            return VLK_RES_UNAVAILABLE;
+#endif
+        }
+        if (cmd->arg0 == VLK_TGT_FOCUS_ABS) {
+            if (cmd->arg1 < 0 || cmd->arg1 > 65535) return VLK_RES_INVALID;
+            if (__atomic_load_n(&g_local_drag_busy, __ATOMIC_ACQUIRE)) return VLK_RES_BUSY;
+#if HUI_ENABLE_LIVE_WRITES && HUI_BODY_HAS_SET_API_SET_NORM_ABS_FOCUS
+            if (!rt || !rt->appfw_base || !rt->appfw_guards_ok || !rt->grm_present) return VLK_RES_UNAVAILABLE;
+            uint64_t base = rt->appfw_base;
+            void *api_obj = (void *)(base + HUI_BODY_APPFW_MODEL_API_SINGLETON);
+            return xr_vlk_call_api1(base, HUI_BODY_APPFW_API_SET_NORM_ABS_FOCUS,
+                                    HUI_BODY_GUARD_SET_API_SET_NORM_ABS_FOCUS_W0,
+                                    HUI_BODY_GUARD_SET_API_SET_NORM_ABS_FOCUS_W1,
+                                    &api_obj, cmd->arg1) ? VLK_RES_OK : VLK_RES_UNAVAILABLE;
+#else
+            (void)rt;
+            return VLK_RES_UNAVAILABLE;
+#endif
+        }
+        return VLK_RES_UNSUPPORTED;
+    }
+
+    return VLK_RES_UNSUPPORTED;
+}
+
+typedef struct {
+    int            version;
+    int            width;
+    unsigned char *data;
+} xr_qrcode_t;
+typedef xr_qrcode_t *(*pfn_qr_encode_t)(const char *str, int ver, int lvl, int hint, int cs);
+typedef void         (*pfn_qr_free_t)(xr_qrcode_t *qr);
+
+static void xr_encode_link_qr(hui_state_t *st, const char *url) {
+    st->link_qr_width = 0;
+    for (size_t i = 0; i < sizeof(st->link_qr_bits); ++i) st->link_qr_bits[i] = 0;
+    if (!url || !url[0]) return;
+    pfn_qr_encode_t fn_enc  = (pfn_qr_encode_t)dlsym((void *)0, "QRcode_encodeString");
+    pfn_qr_free_t   fn_free = (pfn_qr_free_t)dlsym((void *)0, "QRcode_free");
+    if (!fn_enc || !fn_free) return;
+    /* level=0 (QR_ECLEVEL_L), hint=2 (QR_MODE_8), casesensitive=1 */
+    xr_qrcode_t *qr = fn_enc(url, 0, 0, 2, 1);
+    if (!qr) return;
+    if (qr->width > 0 && qr->width <= 45 && qr->data) {
+        int w = qr->width;
+        for (int y = 0; y < w; ++y) {
+            for (int x = 0; x < w; ++x) {
+                if (qr->data[y * w + x] & 1u) {
+                    int bit = y * w + x;
+                    if ((bit >> 3) < (int)sizeof(st->link_qr_bits)) {
+                        st->link_qr_bits[bit >> 3] |= (uint8_t)(1u << (bit & 7));
+                    }
+                }
+            }
+        }
+        st->link_qr_width = w;
+    }
+    fn_free(qr);
+}
+
+static void xr_link_sync_lifecycle(void) {
+    int  want = __atomic_load_n(&g_link_desired, __ATOMIC_ACQUIRE);
+    bool have = hui_link_tcb_is_running();
+    if ((want != 0) == have) return;
+
+    if (want) {
+        vlk_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.ctx           = &g_rt;
+        cfg.exec_cmd      = xr_vlk_exec_cmd;
+        cfg.sample_state  = xr_vlk_sample_state;
+        cfg.port          = VLK_DEFAULT_PORT;
+        cfg.loopback_only = false;
+
+        if (hui_link_tcb_start(&cfg)) {
+            char url[VLK_URL_CAP];
+            url[0] = '\0';
+            (void)hui_link_tcb_get_url(url);
+            xr_lock();
+            if (!g_rt.shutting_down) {
+                hui_str_copy(g_hui.link_url, (int)sizeof(g_hui.link_url), url);
+                xr_encode_link_qr(&g_hui, g_hui.link_url);
+                g_hui.dirty = true;
+                if (g_hui.overlay_open) xr_render_and_blit(&g_rt, &g_hui);
+            }
+            xr_unlock();
+        } else {
+            __atomic_store_n(&g_link_desired, 0, __ATOMIC_RELEASE);
+            xr_lock();
+            if (!g_rt.shutting_down) {
+                g_hui.cam.link_remote_on = 0;
+                g_hui.link_url[0] = '\0';
+                g_hui.link_qr_width = 0;
+                g_hui.dirty = true;
+                if (g_hui.overlay_open) xr_render_and_blit(&g_rt, &g_hui);
+            }
+            xr_unlock();
+        }
+    } else {
+        hui_link_tcb_stop();
+        xr_lock();
+        if (!g_rt.shutting_down) {
+            g_hui.link_url[0] = '\0';
+            g_hui.link_qr_width = 0;
+            g_hui.dirty = true;
+            if (g_hui.overlay_open) xr_render_and_blit(&g_rt, &g_hui);
+        }
+        xr_unlock();
+    }
+}
+#endif
 
 static uint32_t key_on_for_off(uint32_t code) {
     switch (code) {
@@ -1428,6 +1800,11 @@ void hui_xr_init(uint64_t appfw_base)
     g_tramp_ctx.input_fn    = (uint64_t)(uintptr_t)&hui_xr_on_input_event;
     g_tramp_ctx.touch_fn    = (uint64_t)(uintptr_t)&hui_xr_on_touch;
     g_tramp_ctx.shutdown_fn = (uint64_t)(uintptr_t)&hui_xr_shutdown;
+    __atomic_store_n(&g_local_drag_busy, 0, __ATOMIC_RELEASE);
+#if HUI_ENABLE_LINK
+    __atomic_store_n(&g_link_desired, 0, __ATOMIC_RELEASE);
+    hui_link_tcb_reset_for_init();
+#endif
     g_rt.initialized        = true;
 }
 
@@ -1458,8 +1835,13 @@ void hui_xr_shutdown(void)
     g_osd16_valid      = false;
     g_snap.valid       = false;
     g_rt.cached_bmp    = NULL;
+    __atomic_store_n(&g_local_drag_busy, 0, __ATOMIC_RELEASE);
     xr_sync_open_flag();
     xr_unlock();
+#if HUI_ENABLE_LINK
+    __atomic_store_n(&g_link_desired, 0, __ATOMIC_RELEASE);
+    hui_link_tcb_shutdown();
+#endif
 }
 
 /* ------------------------------------------------------------------ Input Event Entry (called from cave trampoline) */
@@ -1656,8 +2038,12 @@ int hui_xr_on_input_event(void *ds_event)
         trace_flush();
     }
 #endif
+    xr_update_local_drag_busy();
     xr_sync_open_flag();
     xr_unlock();
+#if HUI_ENABLE_LINK
+    xr_link_sync_lifecycle();
+#endif
     return consumed ? 1 : 0;
 }
 
@@ -1737,6 +2123,7 @@ int hui_xr_on_touch(int finger, int raw_x, int raw_y, int action)
         xr_flush_drag_hw(&g_rt);
     }
 #endif
+    xr_update_local_drag_busy();
 
 #if HUI_ENABLE_TRACE
     trace_str("touch a="); trace_int(action);
@@ -1749,5 +2136,8 @@ int hui_xr_on_touch(int finger, int raw_x, int raw_y, int action)
     }
 #endif
     xr_unlock();
+#if HUI_ENABLE_LINK
+    xr_link_sync_lifecycle();
+#endif
     return 0;
 }

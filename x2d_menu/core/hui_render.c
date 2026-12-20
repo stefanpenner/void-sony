@@ -940,6 +940,7 @@ static void render_tile(hui_surface_t *s, const hui_state_t *st, hui_tab_t tab,
 
     bool focused = (st->focused_tile == tile_idx);
     bool pressed = (st->pressed_tile == tile_idx);
+    bool pending = hui_setting_is_pending(st, id);
     int col = tile_idx % 3;
     int row = tile_idx / 3;
 
@@ -990,6 +991,15 @@ static void render_tile(hui_surface_t *s, const hui_state_t *st, hui_tab_t tab,
                                     3.0f, pal->accent);
                 }
             }
+        }
+    }
+
+    if (pending) {
+        /* Crisp latency-aware pending-sync indicator while WebSocket ACK is in flight */
+        hui_rect_t pbar = {c.x + 2, c.y + 1, c.w - 4, 2};
+        hui_fill_rect(s, pbar, pal->amber);
+        if ((st->remote_anim_tick & 2u) == 0u) {
+            hui_fill_circle(s, (float)(c.x + c.w - 14), (float)(c.y + 14), 3.0f, pal->amber);
         }
     }
 
@@ -2061,6 +2071,60 @@ static void render_l3_sheet(hui_surface_t *s, const hui_state_t *st, const hui_t
             }
         }
     }
+
+    /* When VoidSony Link is ON on Connectivity page 0, show a crisp scannable Pairing QR + URL card */
+    if (st->l3_sheet == HUI_L3_CONNECTIVITY_PWR && page == 0 &&
+        st->cam.link_remote_on && st->link_url[0] != '\0') {
+        hui_rect_t card = {14, 178, HUI_WIDTH - 28, 286};
+        draw_themed_card(s, card, pal->bg_chrome, pal->accent, 1.5f, pal);
+
+        int qr_size = 224;
+        hui_rect_t qbox = {card.x + 18, card.y + 31, qr_size, qr_size};
+        hui_fill_rect(s, qbox, 0xFFFFFFFFu);
+        if (st->link_qr_width > 0 && st->link_qr_width <= 45) {
+            int w = st->link_qr_width;
+            int pad = 12;
+            int cell = (qr_size - pad * 2) / w;
+            if (cell < 2) cell = 2;
+            int total_px = cell * w;
+            int ox = qbox.x + (qr_size - total_px) / 2;
+            int oy = qbox.y + (qr_size - total_px) / 2;
+            for (int y = 0; y < w; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    int bit = y * w + x;
+                    if ((bit >> 3) < (int)sizeof(st->link_qr_bits) &&
+                        ((st->link_qr_bits[bit >> 3] >> (bit & 7)) & 1u)) {
+                        hui_rect_t mod = {ox + x * cell, oy + y * cell, cell, cell};
+                        hui_fill_rect(s, mod, 0xFF000000u);
+                    }
+                }
+            }
+        } else {
+            hui_draw_text_aligned(s, HUI_FONT_LABEL, qbox, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
+                                  0xFF111111u, "SCAN / TYPE URL", 0);
+        }
+
+        int tx = qbox.x + qbox.w + 20;
+        int tw = (card.x + card.w - 16) - tx;
+        hui_rect_t r1 = {tx, card.y + 34, tw, 24};
+        hui_rect_t r2 = {tx, card.y + 66, tw, 24};
+        hui_rect_t r3 = {tx, card.y + 102, tw, 36};
+        hui_rect_t r4 = {tx, card.y + 150, tw, 22};
+        hui_rect_t r5 = {tx, card.y + 176, tw, 22};
+        hui_rect_t r6 = {tx, card.y + 216, tw, 24};
+        hui_draw_text_aligned(s, HUI_FONT_BODY, r1, HUI_ALIGN_LEFT, HUI_VALIGN_MIDDLE,
+                              pal->accent, "SCAN WITH IPHONE", 0);
+        hui_draw_text_aligned(s, HUI_FONT_LABEL, r2, HUI_ALIGN_LEFT, HUI_VALIGN_MIDDLE,
+                              pal->text_second, "VoidSony App or Safari:", 0);
+        hui_draw_text_fit(s, HUI_FONT_LABEL, HUI_FONT_LABEL, r3, HUI_ALIGN_LEFT, HUI_VALIGN_MIDDLE,
+                          pal->text_primary, st->link_url, 0);
+        hui_draw_text_aligned(s, HUI_FONT_LABEL, r4, HUI_ALIGN_LEFT, HUI_VALIGN_MIDDLE,
+                              pal->text_tertiary, "WebSocket :4242 · RAM-only", 0);
+        hui_draw_text_aligned(s, HUI_FONT_LABEL, r5, HUI_ALIGN_LEFT, HUI_VALIGN_MIDDLE,
+                              pal->text_tertiary, "Same Wi-Fi or USB-C tether", 0);
+        hui_draw_text_aligned(s, HUI_FONT_LABEL, r6, HUI_ALIGN_LEFT, HUI_VALIGN_MIDDLE,
+                              pal->green, "● LISTENING", 0);
+    }
 }
 
 /* ---- Quick Profiles Sheet (MR1-MR4 + Still/Movie Mode Strip) ---- */
@@ -2843,6 +2907,51 @@ static void render_layout_cinema_home(hui_surface_t *s, const hui_state_t *st, c
 
 /* ---- Main Frame Render Entrypoints ---- */
 
+static void render_remote_and_tap_feedback(hui_surface_t *s, const hui_state_t *st,
+                                           const hui_theme_colors_t *pal) {
+    if (!s || !st || !pal) return;
+
+    /* 1. Razor-thin 2px remote sync status hairline at very top of 640x480 screen */
+    if (st->remote_active) {
+        bool any_pending = (st->remote_pending_lo != 0 || st->remote_pending_hi != 0);
+        if (!st->remote_connected) {
+            hui_rect_t bar = {0, 0, HUI_WIDTH, 2};
+            hui_fill_rect(s, bar, pal->red);
+        } else if (any_pending) {
+            int seg_w = 180;
+            int pos = (int)((st->remote_anim_tick * 24u) % (uint32_t)(HUI_WIDTH + seg_w)) - seg_w;
+            hui_rect_t bg = {0, 0, HUI_WIDTH, 2};
+            hui_fill_rect(s, bg, (pal->amber & 0x00FFFFFFu) | 0x44000000u);
+            hui_rect_t bar = {pos, 0, seg_w, 2};
+            hui_fill_rect(s, bar, pal->amber);
+        } else if (st->remote_ack_ticks > 0) {
+            uint32_t a = (uint32_t)(st->remote_ack_ticks * 40);
+            if (a > 240) a = 240;
+            hui_rect_t bar = {0, 0, HUI_WIDTH, 2};
+            hui_fill_rect(s, bar, (pal->green & 0x00FFFFFFu) | (a << 24));
+        }
+    }
+
+    /* 2. Crisp VoidSony architectural reticle pulse on click/tap (instant 0ms feedback) */
+    if (st->tap_flash_ticks > 0) {
+        int step = 7 - st->tap_flash_ticks; /* 1..6 */
+        int half = 8 + step * 3;
+        int arm  = 6;
+        uint32_t alpha = (uint32_t)(st->tap_flash_ticks * 38);
+        if (alpha > 220) alpha = 220;
+        uint32_t col = (pal->accent & 0x00FFFFFFu) | (alpha << 24);
+        int x0 = st->tap_flash_x - half;
+        int y0 = st->tap_flash_y - half;
+        int x1 = st->tap_flash_x + half;
+        int y1 = st->tap_flash_y + half;
+        /* 4 precision reticle corner brackets (zero bubbly circles!) */
+        hui_hline(s, x0, y0, arm, col);          hui_vline(s, x0, y0, arm, col);
+        hui_hline(s, x1 - arm, y0, arm, col);    hui_vline(s, x1, y0, arm, col);
+        hui_hline(s, x0, y1, arm, col);          hui_vline(s, x0, y1 - arm, arm, col);
+        hui_hline(s, x1 - arm, y1, arm, col);    hui_vline(s, x1, y1 - arm, arm, col);
+    }
+}
+
 void hui_render_clipped(const hui_state_t *st, hui_pixel_t *fb_argb8888, hui_rect_t dirty_r) {
     if (!st || !fb_argb8888) return;
 
@@ -2904,6 +3013,7 @@ void hui_render_clipped(const hui_state_t *st, hui_pixel_t *fb_argb8888, hui_rec
             render_l1_thumb_bar(&surf, st, pal);
         }
     }
+    render_remote_and_tap_feedback(&surf, st, pal);
 }
 
 void hui_render(const hui_state_t *st, hui_pixel_t *fb_argb8888) {

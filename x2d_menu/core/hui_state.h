@@ -68,6 +68,27 @@ typedef struct {
     char                 toast_text[64];
     int                  toast_ticks;      /* > 0 while visible */
 
+    /* Instant touch/click feedback & network-remote latency reconciliation */
+    bool                 touch_down;
+    int                  touch_x;
+    int                  touch_y;
+    int                  tap_flash_ticks;  /* >0 for crisp architectural reticle flash on tap */
+    int                  tap_flash_x;
+    int                  tap_flash_y;
+
+    bool                 remote_active;    /* True when remote-controlling a LAN Sony camera */
+    bool                 remote_connected; /* Live WebSocket state */
+    int                  remote_rtt_ms;    /* Latest measured camera ACK RTT in ms (-1=none) */
+    uint64_t             remote_pending_lo;/* Bitmask of setting IDs 0..63 awaiting camera ACK */
+    uint64_t             remote_pending_hi;/* Bitmask of setting IDs 64..127 awaiting camera ACK */
+    int                  remote_ack_ticks; /* >0 brief sage confirmation hairline after ACK */
+    uint32_t             remote_anim_tick; /* Monotonic frame counter for subtle sync pulse */
+
+    /* On-camera VoidSony Link pairing QR & URL (populated only when Link Remote is ON) */
+    char                 link_url[96];
+    int                  link_qr_width;    /* 0 if no QR matrix encoded; else 21..45 modules */
+    uint8_t              link_qr_bits[256];/* Packed 1-bit-per-module QR matrix (row-major) */
+
     /* Camera settings & telemetry */
     hui_camera_state_t   cam;
 
@@ -158,6 +179,10 @@ void hui_show_toast(hui_state_t *st, const char *msg);
 void hui_tick_toast(hui_state_t *st);
 void hui_trigger_speed_edit(hui_state_t *st, hui_setting_id_t id);
 void hui_dismiss_speed_edit(hui_state_t *st);
+
+/* Latency-aware remote sync & silent telemetry reconciliation */
+bool hui_setting_set_silent(hui_state_t *st, hui_setting_id_t id, int value);
+bool hui_setting_is_pending(const hui_state_t *st, hui_setting_id_t id);
 void hui_tick_timers(hui_state_t *st);
 
 /* Dynamic 48-bin live luminance histogram curve (responds to EV, Shutter, Aperture, ISO) */

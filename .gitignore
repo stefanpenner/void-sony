@@ -24,3 +24,11 @@ states/
 /target/
 /dist/
 /.cache/
+
+# Local macOS simulator binaries
+x2d_menu/platform/mac_sim/hui_link_sim
+x2d_menu/platform/mac_sim/test_hui_link
+
+# Generated iOS XCFramework & Xcode project (reproducible via ios/build_xcframework.sh + xcodegen)
+ios/Vendor/
+ios/VoidSony.xcodeproj/

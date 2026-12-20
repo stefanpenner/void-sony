@@ -1,5 +1,5 @@
 [workspace]
-members = ["cli", "app", "verifier"]
+members = ["cli", "app", "verifier", "ios/rust-bridge"]
 default-members = ["cli", "app"]
 resolver = "2"
 

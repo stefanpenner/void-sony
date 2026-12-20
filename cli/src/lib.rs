@@ -1,7 +1,9 @@
 pub mod crypto;
+pub mod link;
 pub mod pins;
 pub mod senser;
 pub mod usb;
+pub mod vlk;
 
 use pins::{all_bodies, find_body, find_body_by_usb_product, plan_for, BodyBundle};
 use senser::{GuardedSession, Transport};

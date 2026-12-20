@@ -1607,6 +1607,23 @@ bool hui_handle_event(hui_state_t *st, hui_event_t ev) {
                      ev.type == HUI_EVT_TOUCH_MOVE ||
                      ev.type == HUI_EVT_TOUCH_UP);
 
+    /* Instant 0ms tactile tap/press tracking for crisp visual confirmation */
+    if (ev.type == HUI_EVT_TOUCH_DOWN) {
+        st->touch_down      = true;
+        st->touch_x         = ev.x;
+        st->touch_y         = ev.y;
+        st->tap_flash_x     = ev.x;
+        st->tap_flash_y     = ev.y;
+        st->tap_flash_ticks = 6;
+        st->dirty           = true;
+    } else if (ev.type == HUI_EVT_TOUCH_MOVE) {
+        st->touch_x         = ev.x;
+        st->touch_y         = ev.y;
+    } else if (ev.type == HUI_EVT_TOUCH_UP) {
+        st->touch_down      = false;
+        st->dirty           = true;
+    }
+
     /* Closed (HUI_FSM_NONE): Sony owns Live View (passive simulator HUD only) */
     if (st->fsm_screen == HUI_FSM_NONE) {
         if (ev.type == HUI_EVT_BTN_DISP) {

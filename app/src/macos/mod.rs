@@ -12,12 +12,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject};
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy,
-    NSBackingStoreType, NSColor, NSCursor, NSEvent, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSGraphicsContext, NSKernAttributeName, NSLineBreakMode,
-    NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView,
-    NSTextAlignment, NSTextField, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameDarkAqua, NSApplication,
+    NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSCursor, NSEvent, NSFont,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSKernAttributeName,
+    NSLineBreakMode, NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSScrollView, NSTextAlignment, NSTextField, NSTextView, NSTrackingArea, NSTrackingAreaOptions,
+    NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -93,6 +93,7 @@ const FW_SEMIBOLD: f64 = 0.30;
 const TAG_TOGGLE_WEBCAM: isize = 150;
 const TAG_OPEN_OVERFLOW: isize = 151;
 const TAG_TOGGLE_LOG: isize = 152;
+const TAG_TOGGLE_LAN: isize = 153;
 
 const TAG_ACT_INSTALL: isize = 160;
 const TAG_ACT_CHECK: isize = 161;
@@ -2935,6 +2936,8 @@ struct ControllerIvars {
     theme_trigger: RefCell<Option<Retained<ThemeDropdownTrigger>>>,
     theme_menu: RefCell<Option<Retained<ThemeDropdownMenu>>>,
     btn_webcam: RefCell<Option<Retained<VoidButton>>>,
+    btn_lan: RefCell<Option<Retained<VoidButton>>>,
+    last_lan_url: RefCell<String>,
     btn_drive: RefCell<Option<Retained<VoidButton>>>,
     btn_focus: RefCell<Option<Retained<VoidButton>>>,
     btn_mode: RefCell<Option<Retained<VoidButton>>>,
@@ -3029,6 +3032,16 @@ define_class!(
         #[unsafe(method(onMenuCycleLayout:))]
         fn on_menu_cycle_layout(&self, _sender: Option<&AnyObject>) {
             self.step_layout(1);
+        }
+
+        #[unsafe(method(onMenuLanToggle:))]
+        fn on_menu_lan_toggle(&self, _sender: Option<&AnyObject>) {
+            self.toggle_lan_remote();
+        }
+
+        #[unsafe(method(onMenuLanPhotos:))]
+        fn on_menu_lan_photos(&self, _sender: Option<&AnyObject>) {
+            self.pull_lan_photos();
         }
 
         #[unsafe(method(onMenuReset:))]
@@ -3194,7 +3207,14 @@ impl AppController {
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
 
+        let lan_label = if self.ivars().emu.borrow().is_link_active() {
+            "Disconnect LAN Camera"
+        } else {
+            "Connect LAN Camera…"
+        };
         let sim_items: &[(&str, objc2::runtime::Sel)] = &[
+            (lan_label, sel!(onMenuLanToggle:)),
+            ("Pull Photos from LAN Camera…", sel!(onMenuLanPhotos:)),
             (osd_label, sel!(onMenuOsd16:)),
             ("Cycle Camera UI Style (T)", sel!(onMenuCycleTheme:)),
             ("Cycle Camera UI Layout (L)", sel!(onMenuCycleLayout:)),
@@ -3273,6 +3293,10 @@ impl AppController {
                 self.set_footer_hint(msg);
                 self.sync_camera_buttons();
                 self.redraw_lcd();
+                return;
+            }
+            TAG_TOGGLE_LAN => {
+                self.toggle_lan_remote();
                 return;
             }
             TAG_OPEN_OVERFLOW => {
@@ -3755,6 +3779,70 @@ impl AppController {
         }
     }
 
+    fn toggle_lan_remote(&self) {
+        if self.ivars().emu.borrow().is_link_active() {
+            self.ivars().emu.borrow_mut().disconnect_link();
+            self.set_footer_hint("LAN Remote disconnected — Local Simulator active");
+            self.sync_camera_buttons();
+            self.redraw_lcd();
+            return;
+        }
+        let mtm = MainThreadMarker::from(self);
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str("Connect LAN Camera Remote"));
+        alert.setInformativeText(&NSString::from_str(
+            "Paste the camera's VoidSony Link URL (from the α1 II QR code or hui_link_sim), e.g. http://192.168.1.42:4242/#t=...",
+        ));
+        alert.addButtonWithTitle(&NSString::from_str("Connect"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+
+        let field = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(340.0, 24.0)),
+        );
+        let default_url = {
+            let saved = self.ivars().last_lan_url.borrow();
+            if saved.is_empty() {
+                "http://127.0.0.1:4242/#t=".to_string()
+            } else {
+                saved.clone()
+            }
+        };
+        field.setStringValue(&NSString::from_str(&default_url));
+        alert.setAccessoryView(Some(&field));
+        let resp = alert.runModal();
+        if resp != NSAlertFirstButtonReturn {
+            return;
+        }
+        let url = field.stringValue().to_string();
+        if url.trim().is_empty() {
+            return;
+        }
+        *self.ivars().last_lan_url.borrow_mut() = url.clone();
+        let res = self.ivars().emu.borrow_mut().connect_link(&url);
+        match res {
+            Ok(msg) => self.set_footer_hint(&msg),
+            Err(e) => self.set_footer_hint(&format!("LAN connect failed: {e}")),
+        }
+        self.sync_camera_buttons();
+        self.redraw_lcd();
+    }
+
+    fn pull_lan_photos(&self) {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let dest = std::path::PathBuf::from(home).join("Pictures/VoidSony");
+        let res = self.ivars().emu.borrow().download_link_photos(&dest);
+        match res {
+            Ok(0) => self.set_footer_hint("LAN Camera: no photos found on card yet"),
+            Ok(n) => {
+                self.set_footer_hint(&format!("Saved {n} photo(s) -> {}", dest.display()));
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&dest.to_string_lossy()));
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+            Err(e) => self.set_footer_hint(&format!("Photo pull failed: {e}")),
+        }
+    }
+
     fn sync_camera_buttons(&self) {
         let emu = self.ivars().emu.borrow();
         let spec = hw_spec(self.selected_body());
@@ -3803,6 +3891,19 @@ impl AppController {
         if let Some(b) = self.ivars().btn_webcam.borrow().as_ref() {
             b.set_active(emu.webcam_on());
             b.set_pip(Some(if emu.webcam_on() { COL_BLUE } else { COL_INK_3 }));
+        }
+        if let Some(b) = self.ivars().btn_lan.borrow().as_ref() {
+            let active = emu.is_link_active();
+            let conn = emu.link_connected();
+            b.set_active(active);
+            b.set_title(if active { "  LIVE" } else { "  LAN" });
+            b.set_pip(Some(if active && conn {
+                COL_SAGE
+            } else if active {
+                COL_AMBER
+            } else {
+                COL_INK_3
+            }));
         }
         if let Some(dot) = self.ivars().footer_dot.borrow().as_ref() {
             let c = if !pwr { COL_INK_4 } else if rec { COL_RED } else { COL_SAGE };
@@ -4325,6 +4426,8 @@ pub fn run_app() {
         theme_trigger: RefCell::new(None),
         theme_menu: RefCell::new(None),
         btn_webcam: RefCell::new(None),
+        btn_lan: RefCell::new(None),
+        last_lan_url: RefCell::new(std::env::var("VOIDSONY_LINK_URL").unwrap_or_default()),
         btn_drive: RefCell::new(None),
         btn_focus: RefCell::new(None),
         btn_mode: RefCell::new(None),
@@ -4446,10 +4549,10 @@ pub fn run_app() {
     topbar.addSubview(&camera_trigger);
     *controller.ivars().camera_trigger.borrow_mut() = Some(camera_trigger);
 
-    // Right Topbar: Report bug + Webcam toggle + ··· Overflow
+    // Right Topbar: Report bug + LAN Remote + Webcam toggle + ··· Overflow
     topbar.addSubview(&VoidButton::new(
         mtm,
-        rect_td(TOP_H, WIN_W - 222.0, 8.0, 82.0, 28.0),
+        rect_td(TOP_H, WIN_W - 294.0, 8.0, 82.0, 28.0),
         "Report bug",
         "Open a new GitHub issue on stefanpenner/void-sony",
         TAG_URL_BUG,
@@ -4463,6 +4566,25 @@ pub fn run_app() {
         },
         &controller,
     ));
+
+    let btn_lan = VoidButton::new(
+        mtm,
+        rect_td(TOP_H, WIN_W - 206.0, 8.0, 66.0, 28.0),
+        "  LAN",
+        "Connect to a live Sony camera over Wi-Fi / Ethernet / USB-C Tether (VoidSony Link)",
+        TAG_TOGGLE_LAN,
+        BtnStyle::Ghost,
+        TextSpec {
+            size: 12.0,
+            weight: FW_MEDIUM,
+            kern: -0.05,
+            mono: false,
+            align: NSTextAlignment::Center,
+        },
+        &controller,
+    );
+    topbar.addSubview(&btn_lan);
+    *controller.ivars().btn_lan.borrow_mut() = Some(btn_lan);
 
     let btn_webcam = VoidButton::new(
         mtm,
@@ -5104,6 +5226,16 @@ pub fn run_app() {
     // Re-wire secondary button tag dynamically when Done/Error vs Emulated-Connected:
     // Let's handle Done/Dismiss cleanly inside handle_tag by checking rail mode!
     controller.select_body(DEFAULT_BODY_ID);
+    if let Ok(url) = std::env::var("VOIDSONY_LINK_URL") {
+        if !url.trim().is_empty() {
+            let res = controller.ivars().emu.borrow_mut().connect_link(&url);
+            match res {
+                Ok(msg) => controller.set_footer_hint(&msg),
+                Err(e) => controller.set_footer_hint(&format!("LAN connect failed: {e}")),
+            }
+            controller.sync_camera_buttons();
+        }
+    }
 
     let _timer = unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(

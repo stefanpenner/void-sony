@@ -1,4 +1,9 @@
 use std::ffi::CStr;
+use std::path::Path;
+use voidsony::link::{LinkState, LinkTarget, LiveLinkSession};
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
+use zune_jpeg::JpegDecoder;
 
 pub const EMU_WIDTH: usize = 640;
 pub const EMU_HEIGHT: usize = 480;
@@ -154,6 +159,43 @@ pub struct Emulator {
     bgra_scratch: Vec<u8>,
     last_log_seq: u32,
     mode_dial_pos: i32,
+    link: Option<LiveLinkSession>,
+    link_rgba: Vec<u8>,
+    link_jpeg_seq: u64,
+    link_state_seq: u64,
+    link_has_frame: bool,
+    link_last_state: Option<LinkState>,
+    link_log_pending: Option<String>,
+}
+
+fn decode_jpeg_to_rgba_640x480(jpeg: &[u8], dst: &mut [u8]) -> bool {
+    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut dec = JpegDecoder::new_with_options(jpeg, opts);
+    let Ok(pixels) = dec.decode() else {
+        return false;
+    };
+    let Some(info) = dec.info() else {
+        return false;
+    };
+    let sw = info.width as usize;
+    let sh = info.height as usize;
+    if sw == 0 || sh == 0 || pixels.len() < sw * sh * 4 {
+        return false;
+    }
+    if sw == EMU_WIDTH && sh == EMU_HEIGHT {
+        dst[..EMU_WIDTH * EMU_HEIGHT * 4].copy_from_slice(&pixels[..EMU_WIDTH * EMU_HEIGHT * 4]);
+        return true;
+    }
+    for y in 0..EMU_HEIGHT {
+        let sy = (y * sh) / EMU_HEIGHT;
+        for x in 0..EMU_WIDTH {
+            let sx = (x * sw) / EMU_WIDTH;
+            let si = (sy * sw + sx) * 4;
+            let di = (y * EMU_WIDTH + x) * 4;
+            dst[di..di + 4].copy_from_slice(&pixels[si..si + 4]);
+        }
+    }
+    true
 }
 
 #[allow(dead_code)]
@@ -166,14 +208,79 @@ impl Emulator {
             bgra_scratch: vec![0u8; EMU_WIDTH * EMU_HEIGHT * 4],
             last_log_seq: 0,
             mode_dial_pos: 0,
+            link: None,
+            link_rgba: vec![0u8; EMU_WIDTH * EMU_HEIGHT * 4],
+            link_jpeg_seq: 0,
+            link_state_seq: 0,
+            link_has_frame: false,
+            link_last_state: None,
+            link_log_pending: None,
         }
     }
 
     pub fn reset(&mut self) {
+        self.disconnect_link();
         self.stop_webcam();
         self.rgba4444 = false;
         self.mode_dial_pos = 0;
         unsafe { hui_web_init() };
+    }
+
+    pub fn connect_link(&mut self, url_or_addr: &str) -> Result<String, String> {
+        let target = LinkTarget::parse(url_or_addr, None)?;
+        let sess = LiveLinkSession::connect(target.clone())?;
+        let (_, st) = sess.state();
+        let summary = format!(
+            "LAN Remote: {} ({}) @ {}",
+            st.model,
+            st.fw,
+            target.addr()
+        );
+        self.stop_webcam();
+        self.link_jpeg_seq = 0;
+        self.link_state_seq = 0;
+        self.link_has_frame = false;
+        self.link_last_state = Some(st);
+        self.link_log_pending = Some(summary.clone());
+        self.link = Some(sess);
+        Ok(summary)
+    }
+
+    pub fn disconnect_link(&mut self) {
+        if self.link.is_some() {
+            self.link = None;
+            self.link_has_frame = false;
+            self.link_last_state = None;
+            self.link_log_pending = Some("LAN Remote disconnected — Local Simulator active".into());
+        }
+    }
+
+    pub fn is_link_active(&self) -> bool {
+        self.link.is_some()
+    }
+
+    pub fn link_connected(&self) -> bool {
+        self.link.as_ref().is_some_and(|s| s.is_connected())
+    }
+
+    pub fn link_url(&self) -> Option<String> {
+        self.link.as_ref().map(|s| s.target().display_url())
+    }
+
+    pub fn download_link_photos(&self, dest_dir: &Path) -> Result<usize, String> {
+        let sess = self
+            .link
+            .as_ref()
+            .ok_or_else(|| "connect to a LAN camera first".to_string())?;
+        let files = sess.list_media()?;
+        std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+        let mut count = 0usize;
+        for f in &files {
+            let bytes = sess.download_media(&f.name)?;
+            std::fs::write(dest_dir.join(&f.name), &bytes).map_err(|e| e.to_string())?;
+            count += 1;
+        }
+        Ok(count)
     }
 
     pub fn rgba4444(&self) -> bool {
@@ -245,6 +352,25 @@ impl Emulator {
     /// Returns true if the LCD should redraw.
     pub fn tick(&mut self) -> bool {
         let mut dirty = false;
+        if let Some(ref sess) = self.link {
+            if let Some(jpeg) = sess.take_jpeg_if_newer(&mut self.link_jpeg_seq) {
+                if decode_jpeg_to_rgba_640x480(&jpeg, &mut self.link_rgba) {
+                    self.link_has_frame = true;
+                    dirty = true;
+                }
+            }
+            let (seq, st) = sess.state();
+            if seq != self.link_state_seq {
+                self.link_state_seq = seq;
+                self.link_log_pending = Some(format!(
+                    "LAN {} · {} {} ISO {} · {} · {}% · shots {}",
+                    st.mode, st.shutter, st.aperture, st.iso, st.wb, st.battery, st.shots
+                ));
+                self.link_last_state = Some(st);
+                dirty = true;
+            }
+            return dirty;
+        }
         #[cfg(target_os = "macos")]
         if self.webcam_wanted {
             let st = unsafe { mac_webcam_state() };
@@ -267,14 +393,23 @@ impl Emulator {
     }
 
     pub fn is_open(&self) -> bool {
+        if let Some(ref st) = self.link_last_state {
+            return st.open;
+        }
         unsafe { hui_web_is_open() != 0 }
     }
 
     pub fn is_power_on(&self) -> bool {
+        if self.link.is_some() {
+            return self.link_connected();
+        }
         unsafe { hui_web_is_power_on() != 0 }
     }
 
     pub fn is_recording(&self) -> bool {
+        if let Some(ref st) = self.link_last_state {
+            return st.recording;
+        }
         unsafe { hui_web_is_recording() != 0 }
     }
 
@@ -283,6 +418,9 @@ impl Emulator {
     }
 
     pub fn is_playback(&self) -> bool {
+        if let Some(ref st) = self.link_last_state {
+            return st.playback;
+        }
         unsafe { hui_web_is_playback() != 0 }
     }
 
@@ -295,46 +433,89 @@ impl Emulator {
     }
 
     pub fn shot_count(&self) -> u32 {
+        if let Some(ref st) = self.link_last_state {
+            return st.shots;
+        }
         unsafe { hui_web_shot_count() }
     }
 
     pub fn touch_down(&mut self, x: i32, y: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"touch","arg0":0,"arg1":{x},"arg2":{y}}}"#));
+            return;
+        }
         unsafe { hui_web_touch(0, x, y) };
     }
 
     pub fn touch_move(&mut self, x: i32, y: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"touch","arg0":1,"arg1":{x},"arg2":{y}}}"#));
+            return;
+        }
         unsafe { hui_web_touch(1, x, y) };
     }
 
     pub fn touch_up(&mut self, x: i32, y: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"touch","arg0":2,"arg1":{x},"arg2":{y}}}"#));
+            return;
+        }
         unsafe { hui_web_touch(2, x, y) };
     }
 
     pub fn hover_test(&mut self, x: i32, y: i32) -> i32 {
+        if self.link.is_some() {
+            return 1;
+        }
         unsafe { hui_web_hover_test(x, y) }
     }
 
     pub fn send(&mut self, evt: HuiEvt) {
+        if let Some(ref sess) = self.link {
+            let code = evt as i32;
+            sess.send_cmd_async(format!(r#"{{"op":"event","arg0":{code}}}"#));
+            return;
+        }
         unsafe { hui_web_event(evt as i32) };
     }
 
     pub fn power_toggle(&mut self) {
+        if self.link.is_some() {
+            self.disconnect_link();
+            return;
+        }
         unsafe { hui_web_power_toggle() };
     }
 
     pub fn shutter_half(&mut self) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(r#"{"op":"half_press"}"#.into());
+            return;
+        }
         unsafe { hui_web_shutter_half() };
     }
 
     pub fn shutter_full(&mut self) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(r#"{"op":"capture"}"#.into());
+            return;
+        }
         unsafe { hui_web_shutter_full() };
     }
 
     pub fn movie_rec(&mut self) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(r#"{"op":"rec"}"#.into());
+            return;
+        }
         unsafe { hui_web_movie_rec() };
     }
 
     pub fn af_on(&mut self) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(r#"{"op":"half_press"}"#.into());
+            return;
+        }
         unsafe { hui_web_af_on() };
     }
 
@@ -343,10 +524,24 @@ impl Emulator {
     }
 
     pub fn c_btn(&mut self, c_num: i32) {
+        if let Some(ref sess) = self.link {
+            let code = match c_num {
+                1 => HuiEvt::BtnC1 as i32,
+                2 => HuiEvt::BtnC2 as i32,
+                3 => HuiEvt::BtnC3 as i32,
+                _ => HuiEvt::BtnC4 as i32,
+            };
+            sess.send_cmd_async(format!(r#"{{"op":"event","arg0":{code}}}"#));
+            return;
+        }
         unsafe { hui_web_c_btn(c_num) };
     }
 
     pub fn playback(&mut self) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(r#"{"op":"playback"}"#.into());
+            return;
+        }
         unsafe { hui_web_playback() };
     }
 
@@ -365,18 +560,34 @@ impl Emulator {
     }
 
     pub fn step_drive_dial(&mut self, delta: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"step","arg0":6,"arg1":{delta}}}"#));
+            return;
+        }
         unsafe { hui_web_step_drive_dial(delta) };
     }
 
     pub fn step_focus_dial(&mut self, delta: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"step","arg0":5,"arg1":{delta}}}"#));
+            return;
+        }
         unsafe { hui_web_step_focus_dial(delta) };
     }
 
     pub fn step_ev_dial(&mut self, delta: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"step","arg0":3,"arg1":{delta}}}"#));
+            return;
+        }
         unsafe { hui_web_step_ev_dial(delta) };
     }
 
     pub fn step_iso_dial(&mut self, delta: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"step","arg0":2,"arg1":{delta}}}"#));
+            return;
+        }
         unsafe { hui_web_step_iso_dial(delta) };
     }
 
@@ -397,10 +608,17 @@ impl Emulator {
     }
 
     pub fn theme_idx(&self) -> i32 {
+        if let Some(ref st) = self.link_last_state {
+            return st.theme;
+        }
         unsafe { hui_web_get_theme() }
     }
 
     pub fn set_theme(&mut self, idx: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"theme","arg0":{idx}}}"#));
+            return;
+        }
         unsafe { hui_web_set_theme(idx) };
     }
 
@@ -411,14 +629,25 @@ impl Emulator {
     }
 
     pub fn layout_idx(&self) -> i32 {
+        if let Some(ref st) = self.link_last_state {
+            return st.layout;
+        }
         unsafe { hui_web_get_layout() }
     }
 
     pub fn set_layout(&mut self, idx: i32) {
+        if let Some(ref sess) = self.link {
+            sess.send_cmd_async(format!(r#"{{"op":"layout","arg0":{idx}}}"#));
+            return;
+        }
         unsafe { hui_web_set_layout(idx) };
     }
 
     pub fn cycle_layout(&mut self) {
+        if self.link.is_some() {
+            self.step_layout(1);
+            return;
+        }
         unsafe { hui_web_cycle_layout() };
     }
 
@@ -433,6 +662,9 @@ impl Emulator {
     }
 
     pub fn render_rgba(&mut self) -> &[u8] {
+        if self.link.is_some() && self.link_has_frame {
+            return &self.link_rgba;
+        }
         unsafe {
             hui_web_render();
             std::slice::from_raw_parts(hui_web_fb_ptr(), EMU_WIDTH * EMU_HEIGHT * 4)
@@ -440,9 +672,13 @@ impl Emulator {
     }
 
     pub fn render_bgra(&mut self) -> &[u8] {
-        let rgba = unsafe {
-            hui_web_render();
-            std::slice::from_raw_parts(hui_web_fb_ptr(), EMU_WIDTH * EMU_HEIGHT * 4)
+        let rgba: &[u8] = if self.link.is_some() && self.link_has_frame {
+            &self.link_rgba
+        } else {
+            unsafe {
+                hui_web_render();
+                std::slice::from_raw_parts(hui_web_fb_ptr(), EMU_WIDTH * EMU_HEIGHT * 4)
+            }
         };
         for (dst, src) in self
             .bgra_scratch
@@ -458,6 +694,9 @@ impl Emulator {
     }
 
     pub fn poll_log(&mut self) -> Option<String> {
+        if let Some(msg) = self.link_log_pending.take() {
+            return Some(msg);
+        }
         let seq = unsafe { hui_web_log_seq() };
         if seq != self.last_log_seq {
             self.last_log_seq = seq;

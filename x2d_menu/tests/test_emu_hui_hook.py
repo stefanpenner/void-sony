@@ -489,6 +489,10 @@ def test_overlay_end_to_end(body: BodySpec, ov_bytes: bytes, appfw_bytes: bytes)
         "dlsym": STUB_BASE + 0x00,
         "memset": STUB_BASE + 0x10,
         "memcpy": STUB_BASE + 0x20,
+        "pthread_mutex_lock": STUB_BASE + 0x30,
+        "pthread_mutex_unlock": STUB_BASE + 0x40,
+        "pthread_cond_broadcast": STUB_BASE + 0x50,
+        "pthread_cond_wait": STUB_BASE + 0x60,
         "GRM_screenGetOnBitmap": STUB_BASE + 0x100,
         "GRM_fbrmLockSwap": STUB_BASE + 0x110,
         "GRM_fbrmUnlockSwap": STUB_BASE + 0x120,
@@ -564,6 +568,13 @@ def test_overlay_end_to_end(body: BodySpec, ov_bytes: bytes, appfw_bytes: bytes)
             if n:
                 m.mem_write(dst, bytes(m.mem_read(src, n)))
             ret(dst)
+        elif addr in (
+            stub_addrs["pthread_mutex_lock"],
+            stub_addrs["pthread_mutex_unlock"],
+            stub_addrs["pthread_cond_broadcast"],
+            stub_addrs["pthread_cond_wait"],
+        ):
+            ret(0)
         elif addr == stub_addrs["GRM_screenGetOnBitmap"]:
             m.mem_write(m.reg_read(A.UC_ARM64_REG_X0), struct.pack("<Q", BMP_VA))
             ret(0)
@@ -692,6 +703,10 @@ def test_overlay_live_camera_bridge(body: BodySpec, ov_bytes: bytes, appfw_bytes
         "dlsym": STUB_BASE + 0x00,
         "memset": STUB_BASE + 0x10,
         "memcpy": STUB_BASE + 0x20,
+        "pthread_mutex_lock": STUB_BASE + 0x30,
+        "pthread_mutex_unlock": STUB_BASE + 0x40,
+        "pthread_cond_broadcast": STUB_BASE + 0x50,
+        "pthread_cond_wait": STUB_BASE + 0x60,
         "GRM_screenGetOnBitmap": OBJ_BASE + grm_get_bmp_va,
         "GRM_fbrmLockSwap": STUB_BASE + 0x110,
         "GRM_fbrmUnlockSwap": STUB_BASE + 0x120,
@@ -891,6 +906,13 @@ def test_overlay_live_camera_bridge(body: BodySpec, ov_bytes: bytes, appfw_bytes
             dst, src, n = m.reg_read(A.UC_ARM64_REG_X0), m.reg_read(A.UC_ARM64_REG_X1), m.reg_read(A.UC_ARM64_REG_X2)
             if n: m.mem_write(dst, bytes(m.mem_read(src, n)))
             ret(dst)
+        elif addr in (
+            stub_addrs["pthread_mutex_lock"],
+            stub_addrs["pthread_mutex_unlock"],
+            stub_addrs["pthread_cond_broadcast"],
+            stub_addrs["pthread_cond_wait"],
+        ):
+            ret(0)
         elif addr in (stub_addrs["GRM_fbrmLockSwap"], stub_addrs["GRM_fbrmUnlockSwap"], stub_addrs["GRM_bitmapWriteUnlockBits"],
                       stub_addrs["_ZN2ux6gfxeng14GraphicsEngine15drawFramebufferEv"]):
             ret(0)

@@ -26,9 +26,11 @@ build_one() {
     # 2. Build resident RAM-only HUI overlay shared library
     local LIVE_WRITES="${HUI_ENABLE_LIVE_WRITES:-1}"
     local COMMON_FLAGS=(
-        -target aarch64-linux-gnu
+        -target aarch64-linux-gnu.2.25
         -std=c99 -Wall -Wextra -Werror
         -I"$BDIR"
+        -I"$CORE"
+        -I"$HERE"
         -DHUI_SURFACE_RGBA4444=1
         "-DHUI_ENABLE_LIVE_WRITES=${LIVE_WRITES}"
         -fPIC -fvisibility=hidden
@@ -41,6 +43,7 @@ build_one() {
     trap 'rm -rf "$OBJ_DIR"' RETURN
 
     "$PY" -m ziglang cc "${COMMON_FLAGS[@]}" -Os -c "$HERE/hui_xr_overlay.c" -o "$OBJ_DIR/overlay.o" &
+    "$PY" -m ziglang cc "${COMMON_FLAGS[@]}" -Os -c "$HERE/hui_link_tcb.c"   -o "$OBJ_DIR/link.o"    &
     "$PY" -m ziglang cc "${COMMON_FLAGS[@]}" -O2 -c "$CORE/hui_gfx.c"        -o "$OBJ_DIR/gfx.o"     &
     "$PY" -m ziglang cc "${COMMON_FLAGS[@]}" -Os -c "$CORE/hui_icons.c"      -o "$OBJ_DIR/icons.o"   &
     "$PY" -m ziglang cc "${COMMON_FLAGS[@]}" -Os -c "$CORE/hui_state.c"      -o "$OBJ_DIR/state.o"   &
@@ -49,10 +52,10 @@ build_one() {
     wait
 
     "$PY" -m ziglang cc \
-        -target aarch64-linux-gnu -shared \
+        -target aarch64-linux-gnu.2.25 -shared \
         -Wl,-soname,libHuiOverlay.so -Wl,-Bsymbolic -Wl,-z,now -Wl,-z,max-page-size=4096 -Wl,--gc-sections -s \
-        "$OBJ_DIR/overlay.o" "$OBJ_DIR/gfx.o" "$OBJ_DIR/icons.o" "$OBJ_DIR/state.o" "$OBJ_DIR/render.o" "$OBJ_DIR/input.o" \
-        -ldl -o "$BDIR/libHuiOverlay.so"
+        "$OBJ_DIR/overlay.o" "$OBJ_DIR/link.o" "$OBJ_DIR/gfx.o" "$OBJ_DIR/icons.o" "$OBJ_DIR/state.o" "$OBJ_DIR/render.o" "$OBJ_DIR/input.o" \
+        -ldl -lpthread -o "$BDIR/libHuiOverlay.so"
 
     # 3. Split libHuiOverlay.so into single-packet chunks + SHA-256 metadata header
     "$PY" "$HERE/gen_stage_chunks.py" --body "$BODY"

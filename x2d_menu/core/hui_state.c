@@ -1111,7 +1111,20 @@ void hui_dismiss_speed_edit(hui_state_t *st) {
 
 void hui_tick_timers(hui_state_t *st) {
     hui_tick_toast(st);
-    if (!st || !st->speed_edit_active || st->speed_edit_ticks <= 0) return;
+    if (!st) return;
+    st->remote_anim_tick++;
+    if (st->tap_flash_ticks > 0) {
+        st->tap_flash_ticks--;
+        st->dirty = true;
+    }
+    if (st->remote_ack_ticks > 0) {
+        st->remote_ack_ticks--;
+        st->dirty = true;
+    }
+    if (st->remote_active && (st->remote_pending_lo != 0 || st->remote_pending_hi != 0)) {
+        st->dirty = true;
+    }
+    if (!st->speed_edit_active || st->speed_edit_ticks <= 0) return;
     st->speed_edit_ticks--;
     if (st->speed_edit_ticks == 0) {
         st->speed_edit_active = false;
@@ -1338,6 +1351,7 @@ const char *hui_setting_title(hui_setting_id_t id) {
     case HUI_SET_HUI_TRIGGER:     return "VOIDSONY TRIGGER KEY";
     case HUI_SET_DIAL_LOCK:       return "DIAL LOCK";
     case HUI_SET_WIFI_ON:         return "WI-FI RADIO";
+    case HUI_SET_LINK_REMOTE:     return "VOIDSONY LINK";
     case HUI_SET_USB_MODE:        return "USB CONNECTION";
     case HUI_SET_AUTO_PWR_TEMP:   return "POWER OFF TEMP";
     case HUI_SET_FOCUS_PULL:      return "CINE FOCUS PULL";
@@ -1400,6 +1414,7 @@ bool hui_setting_is_toggle(hui_setting_id_t id) {
     case HUI_SET_TALLY_LAMP:
     case HUI_SET_DIAL_LOCK:
     case HUI_SET_WIFI_ON:
+    case HUI_SET_LINK_REMOTE:
         return true;
     default:
         return false;
@@ -1599,6 +1614,7 @@ static int *hui_setting_ptr(hui_camera_state_t *c, hui_setting_id_t id) {
     case HUI_SET_HUI_TRIGGER:      return &c->hui_trigger_idx;
     case HUI_SET_DIAL_LOCK:        return &c->dial_lock;
     case HUI_SET_WIFI_ON:          return &c->wifi_on;
+    case HUI_SET_LINK_REMOTE:      return &c->link_remote_on;
     case HUI_SET_USB_MODE:         return &c->usb_mode_idx;
     case HUI_SET_AUTO_PWR_TEMP:    return &c->auto_pwr_temp_idx;
     case HUI_SET_FOCUS_PULL:       return &c->focus_pull_idx;
@@ -1610,6 +1626,37 @@ static int *hui_setting_ptr(hui_camera_state_t *c, hui_setting_id_t id) {
 int hui_setting_get(const hui_state_t *st, hui_setting_id_t id) {
     int *p = hui_setting_ptr((hui_camera_state_t *)&st->cam, id);
     return p ? *p : 0;
+}
+
+bool hui_setting_set_silent(hui_state_t *st, hui_setting_id_t id, int value) {
+    if (!st || id == HUI_SET_STORAGE_INFO) return false;
+    int cnt = hui_setting_count(id);
+    if (cnt <= 0) return false;
+    int clamped = hui_clampi(value, 0, cnt - 1);
+    int *p = hui_setting_ptr(&st->cam, id);
+    if (!p || *p == clamped) return false;
+    *p = clamped;
+    if (id == HUI_SET_WB_KELVIN && st->cam.wb_mode_idx != 6) {
+        st->cam.wb_mode_idx = 6;
+    }
+    st->dirty = true;
+    return true;
+}
+
+bool hui_setting_is_pending(const hui_state_t *st, hui_setting_id_t id) {
+    if (!st || !st->remote_active) return false;
+    int idx = (int)id;
+    bool hit = false;
+    if (idx >= 0 && idx < 64) {
+        hit = ((st->remote_pending_lo >> (unsigned)idx) & 1ULL) != 0;
+    } else if (idx >= 64 && idx < 128) {
+        hit = ((st->remote_pending_hi >> (unsigned)(idx - 64)) & 1ULL) != 0;
+    }
+    if (!hit && id == HUI_SET_WHITE_BALANCE) {
+        int kb = (int)HUI_SET_WB_KELVIN;
+        if (kb >= 0 && kb < 64) hit = ((st->remote_pending_lo >> (unsigned)kb) & 1ULL) != 0;
+    }
+    return hit;
 }
 
 bool hui_setting_set(hui_state_t *st, hui_setting_id_t id, int value) {
@@ -2556,9 +2603,10 @@ int hui_l3_sheet_get_items(const hui_state_t *st, hui_l3_sheet_t sheet,
         break;
 
     case HUI_L3_CONNECTIVITY_PWR:
-        ADD_SET("Airplane Mode",     "Disable all wireless radios",             HUI_SET_AIRPLANE_MODE);
+        ADD_SET("VoidSony Link",     "Phone & Laptop WebSocket Remote (:4242)", HUI_SET_LINK_REMOTE);
         ADD_SET("Wi-Fi Radio",       "Transfer & Creator's App wireless",       HUI_SET_WIFI_ON);
         ADD_SET("USB Connection",    "USB transfer & control mode",             HUI_SET_USB_MODE);
+        ADD_SET("Airplane Mode",     "Disable all wireless radios",             HUI_SET_AIRPLANE_MODE);
         ADD_SET("Power Off Temp.",   "Thermal cutoff (Std / High)",             HUI_SET_AUTO_PWR_TEMP);
         break;
 
