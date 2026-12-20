@@ -344,6 +344,29 @@ static void handle_touch_scale_picker(hui_state_t *st, hui_event_t ev) {
             return;
         }
 
+        if (setting == HUI_SET_ISO) {
+            int lo = 4, hi = 11;
+            hui_iso_dual_gain_indices(st, &lo, &hi);
+            int slot_vals[3] = { lo, hi, 0 };
+            for (int i = 0; i < 3; ++i) {
+                if (hui_rect_contains(hui_layout_iso_dual_card(i), ev.x, ev.y)) {
+                    hui_setting_set(st, HUI_SET_ISO, slot_vals[i]);
+                    return;
+                }
+            }
+            if (hui_rect_contains(hui_layout_iso_scale_track(), ev.x, ev.y)) {
+                st->dragging_scale = true;
+                st->drag_moved     = false;
+                st->drag_start_x   = ev.x;
+                st->drag_start_val = hui_setting_get(st, scale_id);
+                st->drag_px_accum  = 0;
+                st->dirty = true;
+                return;
+            }
+            handle_touch_inline_ctrls(st, setting, ev.x, ev.y);
+            return;
+        }
+
         if (hui_rect_contains(hui_layout_picker_scale_track(), ev.x, ev.y)) {
             st->dragging_scale = true;
             st->drag_moved     = false;
@@ -423,7 +446,9 @@ static void handle_touch_scale_picker(hui_state_t *st, hui_event_t ev) {
             st->dirty = true;
         }
         if (was_tap) {
-            hui_rect_t trk = is_wb ? hui_layout_wb_scale_track() : hui_layout_picker_scale_track();
+            hui_rect_t trk = is_wb ? hui_layout_wb_scale_track()
+                                   : (scale_id == HUI_SET_ISO ? hui_layout_iso_scale_track()
+                                                              : hui_layout_picker_scale_track());
             int center_x = trk.x + trk.w / 2;
             int step_px  = hui_layout_scale_step_px(scale_id);
             int min_idx = 0, max_idx = 0;
@@ -1203,9 +1228,15 @@ static void handle_physical_modal(hui_state_t *st, hui_event_t ev) {
         case HUI_EVT_BTN_RIGHT:
         case HUI_EVT_DIAL_FRONT_CW:  hui_setting_step(st, scale_id, +1); break;
         case HUI_EVT_DIAL_REAR_CCW:
-        case HUI_EVT_BTN_DOWN:       hui_setting_step(st, scale_id, -stride); break;
+        case HUI_EVT_BTN_DOWN:
+            if (scale_id == HUI_SET_ISO) hui_iso_step_dual_gain(st, -1);
+            else hui_setting_step(st, scale_id, -stride);
+            break;
         case HUI_EVT_DIAL_REAR_CW:
-        case HUI_EVT_BTN_UP:         hui_setting_step(st, scale_id, +stride); break;
+        case HUI_EVT_BTN_UP:
+            if (scale_id == HUI_SET_ISO) hui_iso_step_dual_gain(st, +1);
+            else hui_setting_step(st, scale_id, +stride);
+            break;
         case HUI_EVT_BTN_TRASH:
         case HUI_EVT_BTN_CENTER:     hui_close_modal(st); break;
         default: break;

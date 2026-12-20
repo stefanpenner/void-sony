@@ -474,11 +474,16 @@ static void test_32in_hci_ergonomics_and_bounds(void) {
         ASSERT_TRUE(rect_in_bounds(lc) && lc.h >= 56);
     }
 
-    /* Scale ruler tap-to-jump + symmetric drag */
+    /* Dual-Gain ISO primary cards + secondary fine/between-gain ruler + Rear/Front dial split */
     hui_state_set_overlay(&st, true);
+    hui_setting_set(&st, HUI_SET_PICTURE_PROFILE, 0); /* Stills: LO=100 (4), HI=500 (11) */
     hui_setting_set(&st, HUI_SET_ISO, 10);
     hui_open_setting_modal(&st, HUI_SET_ISO);
-    hui_rect_t trk = hui_layout_picker_scale_track();
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(rect_in_bounds(hui_layout_iso_dual_card(i)));
+    }
+    hui_rect_t trk = hui_layout_iso_scale_track();
+    ASSERT_TRUE(rect_in_bounds(trk));
     int cx = trk.x + trk.w / 2;
     int step = hui_layout_scale_step_px(HUI_SET_ISO);
     hui_event_t tap_dn = {HUI_EVT_TOUCH_DOWN, cx + step * 2, trk.y + 40};
@@ -486,6 +491,40 @@ static void test_32in_hci_ergonomics_and_bounds(void) {
     hui_handle_event(&st, tap_dn);
     hui_handle_event(&st, tap_up);
     ASSERT_EQ(st.cam.iso_idx, 12);
+
+    /* 1-tap LOW GAIN -> 100 (4), HIGH GAIN -> 500 (11), AUTO -> 0 */
+    hui_rect_t lo_card = hui_layout_iso_dual_card(0);
+    hui_rect_t hi_card = hui_layout_iso_dual_card(1);
+    hui_rect_t au_card = hui_layout_iso_dual_card(2);
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_TOUCH_DOWN, lo_card.x + 20, lo_card.y + 20});
+    ASSERT_EQ(st.cam.iso_idx, 4);
+    ASSERT_TRUE(!hui_iso_is_between_dual_gain(&st, st.cam.iso_idx));
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_TOUCH_DOWN, hi_card.x + 20, hi_card.y + 20});
+    ASSERT_EQ(st.cam.iso_idx, 11);
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_TOUCH_DOWN, au_card.x + 20, au_card.y + 20});
+    ASSERT_EQ(st.cam.iso_idx, 0);
+
+    /* Rear dial jumps AUTO -> LO (100) -> HI (500) skipping secondary between-gain steps */
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_DIAL_REAR_CW, 0, 0});
+    ASSERT_EQ(st.cam.iso_idx, 4);
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_DIAL_REAR_CW, 0, 0});
+    ASSERT_EQ(st.cam.iso_idx, 11);
+    /* Front dial steps fine into between-gain (400 = idx 10), then Rear CW snaps straight back to HI (500) */
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_DIAL_FRONT_CCW, 0, 0});
+    ASSERT_EQ(st.cam.iso_idx, 10);
+    ASSERT_TRUE(hui_iso_is_between_dual_gain(&st, st.cam.iso_idx));
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_DIAL_REAR_CW, 0, 0});
+    ASSERT_EQ(st.cam.iso_idx, 11);
+
+    /* Movie + S-Log3 switches Dual-Gain points to 800 (13) / 2500 (18) */
+    st.cam.shoot_mode = HUI_MODE_MOVIE;
+    hui_setting_set(&st, HUI_SET_PICTURE_PROFILE, 1);
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_TOUCH_DOWN, lo_card.x + 20, lo_card.y + 20});
+    ASSERT_EQ(st.cam.iso_idx, 13);
+    hui_handle_event(&st, (hui_event_t){HUI_EVT_TOUCH_DOWN, hi_card.x + 20, hi_card.y + 20});
+    ASSERT_EQ(st.cam.iso_idx, 18);
+    st.cam.shoot_mode = HUI_MODE_M;
+    hui_setting_set(&st, HUI_SET_PICTURE_PROFILE, 0);
 
     /* L1 tile press-highlight, slide-off cancel, tap-open, and horizontal swipe tab switch */
     hui_close_modal(&st);

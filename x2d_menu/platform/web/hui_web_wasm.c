@@ -1214,6 +1214,13 @@ WASM_EXPORT int hui_web_hover_test(int x, int y) {
 
         if (hui_setting_l3_sheet(setting) != HUI_L3_NONE &&
             hui_rect_contains(hui_layout_picker_more_btn(), x, y)) return 1;
+        if (setting == HUI_SET_ISO) {
+            for (int i = 0; i < 3; ++i) {
+                if (hui_rect_contains(hui_layout_iso_dual_card(i), x, y)) return 1;
+            }
+            if (hui_rect_contains(hui_layout_iso_scale_track(), x, y)) return 2;
+            return hover_inline_ctrls(setting, x, y);
+        }
         if (hui_rect_contains(hui_layout_picker_scale_track(), x, y)) return 2;
 
         hui_preset_item_t presets[HUI_MAX_PRESETS];

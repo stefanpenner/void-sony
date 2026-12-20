@@ -1364,7 +1364,7 @@ const char *hui_setting_short_hint(hui_setting_id_t id) {
     switch (id) {
     case HUI_SET_SHUTTER:       return "SECONDS · 1/3 EV STEP";
     case HUI_SET_APERTURE:      return "F-STOP · 1/3 EV STEP";
-    case HUI_SET_ISO:           return "AUTO OR MANUAL · BASE 800 / 2500 IN S-LOG3";
+    case HUI_SET_ISO:           return "DUAL GAIN BASE 100 / 500 (S-LOG3 800 / 2500)";
     case HUI_SET_EV_COMP:       return "EXPOSURE COMPENSATION · ±5.0 EV";
     case HUI_SET_WHITE_BALANCE: return "KELVIN SCALE · 2D A–B / G–M TINT · PRESETS";
     case HUI_SET_WB_KELVIN:     return "2500K – 9900K · 100K STEP";
@@ -1771,6 +1771,61 @@ void hui_format_wb_shift(const hui_state_t *st, char *out, int cap) {
     hui_str_cat(out, cap, g);
 }
 
+/* ---- Dual-Gain ISO Helpers (Sony Alpha Native Dual Conversion Gain) ---- */
+
+void hui_iso_dual_gain_indices(const hui_state_t *st, int *lo_idx, int *hi_idx) {
+    /* Sony a1 II / a1 native dual-gain ISO points:
+     *   Stills RAW / Standard / S-Cinetone / HLG: 100 (idx 4) & 500 (idx 11)
+     *   Movie S-Log3:                             800 (idx 13) & 2500 (idx 18) */
+    int lo = 4;
+    int hi = 11;
+    if (st && st->cam.shoot_mode == HUI_MODE_MOVIE && st->cam.picture_prof_idx == 1) {
+        lo = 13;
+        hi = 18;
+    }
+    if (lo_idx) *lo_idx = lo;
+    if (hi_idx) *hi_idx = hi;
+}
+
+bool hui_iso_is_between_dual_gain(const hui_state_t *st, int idx) {
+    int lo = 4, hi = 11;
+    hui_iso_dual_gain_indices(st, &lo, &hi);
+    return (idx > lo && idx < hi);
+}
+
+bool hui_iso_step_dual_gain(hui_state_t *st, int dir) {
+    if (!st || dir == 0) return false;
+    int lo = 4, hi = 11;
+    hui_iso_dual_gain_indices(st, &lo, &hi);
+
+    /* Anchor stops: AUTO -> LO BASE -> HI BASE -> full stops above HI (+3 indices each) */
+    int stops[16];
+    int n = 0;
+    stops[n++] = 0;
+    stops[n++] = lo;
+    stops[n++] = hi;
+    for (int s = hi + 3; s < K_ISO_COUNT && n < 15; s += 3) {
+        stops[n++] = s;
+    }
+    if (stops[n - 1] != K_ISO_COUNT - 1 && n < 16) {
+        stops[n++] = K_ISO_COUNT - 1;
+    }
+
+    int cur = st->cam.iso_idx;
+    int target = cur;
+    if (dir > 0) {
+        for (int i = 0; i < n; ++i) {
+            if (stops[i] > cur) { target = stops[i]; break; }
+        }
+    } else {
+        for (int i = n - 1; i >= 0; --i) {
+            if (stops[i] < cur) { target = stops[i]; break; }
+        }
+    }
+    if (target == cur) return false;
+    return hui_setting_set(st, HUI_SET_ISO, target);
+}
+
 /* ---- Calm Conflict Detection & 1-Tap Safe Resolution ---- */
 
 bool hui_option_conflict(const hui_state_t *st, hui_setting_id_t id, int opt_idx,
@@ -2033,10 +2088,18 @@ void hui_setting_format_sublabel(const hui_state_t *st, hui_setting_id_t id, cha
     case HUI_SET_APERTURE:
         hui_str_copy(out, cap, st->cam.lens_name);
         break;
-    case HUI_SET_ISO:
-        if (st->cam.shoot_mode == HUI_MODE_MOVIE && st->cam.picture_prof_idx == 1) {
-            hui_str_copy(out, cap, (st->cam.iso_idx == 13 || st->cam.iso_idx == 18)
-                                   ? "S-LOG3 BASE ISO (800 / 2500)" : "S-LOG3 · BASE 800 / 2500");
+    case HUI_SET_ISO: {
+        int lo = 4, hi = 11;
+        hui_iso_dual_gain_indices(st, &lo, &hi);
+        bool slog3 = (st->cam.shoot_mode == HUI_MODE_MOVIE && st->cam.picture_prof_idx == 1);
+        if (st->cam.iso_idx == lo) {
+            hui_str_copy(out, cap, slog3
+                                   ? "DUAL GAIN LO · S-LOG3 BASE"
+                                   : "DUAL GAIN LO · NATIVE BASE");
+        } else if (st->cam.iso_idx == hi) {
+            hui_str_copy(out, cap, slog3
+                                   ? "DUAL GAIN HI · S-LOG3 BASE"
+                                   : "DUAL GAIN HI · NATIVE BASE");
         } else if (st->cam.iso_idx == 0) {
             hui_str_copy(out, cap, "AUTO ");
             hui_str_cat(out, cap, k_iso_min_vals[hui_clampi(st->cam.iso_min_idx, 0, 4)]);
@@ -2044,11 +2107,14 @@ void hui_setting_format_sublabel(const hui_state_t *st, hui_setting_id_t id, cha
             hui_str_cat(out, cap, k_iso_max_vals[hui_clampi(st->cam.iso_max_idx, 0, 6)]);
             hui_str_cat(out, cap, " · ");
             hui_str_cat(out, cap, k_auto_min_ss[hui_clampi(st->cam.auto_iso_min_ss_idx, 0, 7)]);
+        } else if (hui_iso_is_between_dual_gain(st, st->cam.iso_idx)) {
+            hui_str_copy(out, cap, "BETWEEN GAIN · SECONDARY");
         } else {
             hui_str_copy(out, cap, "MANUAL · MIN SS ");
             hui_str_cat(out, cap, k_auto_min_ss[hui_clampi(st->cam.auto_iso_min_ss_idx, 0, 7)]);
         }
         break;
+    }
     case HUI_SET_EV_COMP:
         hui_str_copy(out, cap, "±5.0 EV · ");
         hui_str_cat(out, cap, k_metering[hui_clampi(st->cam.metering_idx, 0, K_METERING_COUNT - 1)].title);
@@ -2273,7 +2339,7 @@ int hui_setting_get_presets(hui_setting_id_t id, hui_preset_item_t *out, int max
         {"f/1.4", 1}, {"f/2.8", 7}, {"f/5.6", 13}, {"f/8.0", 16}
     };
     static const hui_preset_item_t p_iso[] = {
-        {"AUTO", 0}, {"100", 4}, {"800", 13}, {"6400", 22}
+        {"AUTO", 0}, {"100", 4}, {"500", 11}, {"6400", 22}
     };
     static const hui_preset_item_t p_ev[] = {
         {"-2.0", 9}, {"-1.0", 12}, {"±0.0", 15}, {"+1.0", 18}

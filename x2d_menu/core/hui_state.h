@@ -209,6 +209,11 @@ bool hui_setting_set(hui_state_t *st, hui_setting_id_t id, int value);
 bool hui_setting_step(hui_state_t *st, hui_setting_id_t id, int delta);
 bool hui_setting_cycle(hui_state_t *st, hui_setting_id_t id);
 
+/* Dual-Gain ISO helpers (Stills: 100/500, S-Log3: 800/2500) */
+void hui_iso_dual_gain_indices(const hui_state_t *st, int *lo_idx, int *hi_idx);
+bool hui_iso_is_between_dual_gain(const hui_state_t *st, int idx);
+bool hui_iso_step_dual_gain(hui_state_t *st, int dir);
+
 /* Auto-Subject Pool & WB 2D Tint Shift */
 void hui_toggle_auto_pool_bit(hui_state_t *st, int bit);
 int  hui_auto_pool_active_count(const hui_state_t *st);
