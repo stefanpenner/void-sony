@@ -172,21 +172,6 @@ hui_rect_t hui_layout_picker_scale_track(void) {
     return r;
 }
 
-hui_rect_t hui_layout_iso_dual_card(int slot) {
-    /* Primary Dual-Gain Row (y = 156..234):
-     *   0 = LOW (224px), 1 = HIGH (224px), 2 = AUTO (152px) */
-    if (slot == 0) { hui_rect_t r = {12,  156, 224, 78}; return r; }
-    if (slot == 1) { hui_rect_t r = {244, 156, 224, 78}; return r; }
-    hui_rect_t r = {476, 156, 152, 78};
-    return r;
-}
-
-hui_rect_t hui_layout_iso_scale_track(void) {
-    /* Secondary Fine ISO Ruler (clean breathing room below the primary row) */
-    hui_rect_t r = {12, 248, 616, 126};
-    return r;
-}
-
 hui_rect_t hui_layout_picker_minus_btn(void) {
     hui_rect_t r = {0, 0, 0, 0}; /* Replaced by Front/Rear Dials + Tap-to-Jump Ruler */
     return r;
@@ -1325,12 +1310,20 @@ static void render_scale_ruler(hui_surface_t *s, const hui_state_t *st,
     hui_rect_t clip_r = {track.x + 6, track.y + 4, track.w - 12, track.h - 8};
     hui_set_clip(s, clip_r);
 
-    int base_y = track.y + track.h - 42;
+    int base_y = track.y + track.h - 46;
     hui_hline(s, track.x + 10, base_y, track.w - 20, pal->border_bright);
 
     int iso_lo = 4, iso_hi = 11;
     if (scale_id == HUI_SET_ISO) {
         hui_iso_dual_gain_indices(st, &iso_lo, &iso_hi);
+        /* Dim the baseline between LOW and HIGH gain so intermediate values read as secondary */
+        int lx = center_x + (iso_lo - cur_val) * step_px + sub_px;
+        int hx = center_x + (iso_hi - cur_val) * step_px + sub_px;
+        int bx0 = lx > (track.x + 10) ? lx : (track.x + 10);
+        int bx1 = hx < (track.x + track.w - 10) ? hx : (track.x + track.w - 10);
+        if (bx1 > bx0) {
+            hui_hline(s, bx0, base_y, bx1 - bx0, pal->border);
+        }
     }
 
     int min_lbl_gap = 72;
@@ -1341,7 +1334,9 @@ static void render_scale_ruler(hui_surface_t *s, const hui_state_t *st,
         if (tx < track.x - 44 || tx > track.x + track.w + 44) continue;
 
         bool is_cur = (i == cur_val);
-        bool is_base_iso = (scale_id == HUI_SET_ISO && (i == iso_lo || i == iso_hi));
+        bool is_iso_lo = (scale_id == HUI_SET_ISO && i == iso_lo);
+        bool is_iso_hi = (scale_id == HUI_SET_ISO && i == iso_hi);
+        bool is_base_iso = is_iso_lo || is_iso_hi;
         bool is_mid_gain = (scale_id == HUI_SET_ISO && i > iso_lo && i < iso_hi);
         bool is_major = (hui_setting_is_major_tick(scale_id, i) && !is_mid_gain) ||
                         (i == min_i) || (i == max_i) || is_base_iso;
@@ -1355,19 +1350,26 @@ static void render_scale_ruler(hui_surface_t *s, const hui_state_t *st,
             }
         }
 
-        int full_th = (track.h < 130) ? 36 : 42;
-        int th = is_base_iso ? full_th :
-                 is_mid_gain ? 11 :
-                 is_major ? full_th : 18;
+        int th = is_base_iso ? 48 :
+                 is_mid_gain ? 10 :
+                 is_major ? 40 : 18;
         int ty = base_y - th;
         uint32_t col = is_cur ? pal->accent :
                        is_base_iso ? pal->teal :
                        is_mid_gain ? pal->border :
                        is_major ? pal->text_second : pal->border_bright;
-        int tw = (is_cur || is_base_iso || is_major) ? 2 : 1;
+        int tw = is_base_iso ? 3 : ((is_cur || is_major) ? 2 : 1);
 
         hui_rect_t tick = {tx - tw / 2, ty, tw, th};
         hui_fill_rect(s, tick, col);
+
+        /* Dual-Gain jewel dot + engraved LOW/HIGH label cleanly above the needle band (zero collision!) */
+        if (is_base_iso && tx >= track.x + 28 && tx <= track.x + track.w - 28) {
+            hui_fill_circle(s, (float)tx, (float)(ty - 2), 3.0f, is_cur ? pal->accent : pal->teal);
+            hui_rect_t br = {tx - 28, track.y + 6, 56, 18};
+            hui_draw_text_aligned(s, HUI_FONT_LABEL, br, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
+                                  is_cur ? pal->accent : pal->teal, is_iso_lo ? "LOW" : "HIGH", 0);
+        }
 
         /* In Void mode, active value renders as an inverted black-on-white badge below, so avoid colliding neighbor labels */
         bool skip_for_void_badge = false;
@@ -1382,7 +1384,7 @@ static void render_scale_ruler(hui_surface_t *s, const hui_state_t *st,
             (tx - last_lbl_x >= min_lbl_gap || is_cur || is_base_iso)) {
             char lbl[16];
             hui_setting_format_index(scale_id, i, lbl, (int)sizeof(lbl));
-            hui_rect_t lr = {tx - 44, base_y + 8, 88, 28};
+            hui_rect_t lr = {tx - 44, base_y + 10, 88, 28};
             hui_draw_text_fit(s, HUI_FONT_BODY, HUI_FONT_LABEL, lr, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
                               is_cur ? pal->accent : (is_base_iso ? pal->teal : pal->text_second),
                               lbl, 0);
@@ -1407,44 +1409,46 @@ static void render_scale_ruler(hui_surface_t *s, const hui_state_t *st,
 
     hui_reset_clip(s);
 
+    int iso_needle_off = (scale_id == HUI_SET_ISO) ? 20 : 0;
     if (pal->caret_ruler) {
         /* Apple Pro Camera: downward yellow caret (▾) at top-center + sleek yellow center needle */
+        int top_y = track.y + 5 + iso_needle_off;
         for (int row = 0; row < 8; ++row) {
             int half = 7 - row;
-            hui_rect_t tri = {center_x - half, track.y + 5 + row, half * 2 + 1, 1};
+            hui_rect_t tri = {center_x - half, top_y + row, half * 2 + 1, 1};
             hui_fill_rect(s, tri, pal->accent);
         }
-        int needle_top = track.y + 16;
+        int needle_top = top_y + 11;
         hui_rect_t needle = {center_x - 1, needle_top, 2, (base_y - needle_top) + 4};
         hui_fill_rect(s, needle, pal->accent);
     } else if (pal->crimson_dot) {
         /* Leica: razor 2px crimson center needle + sharp crimson crown */
-        int needle_top = track.y + 10;
+        int needle_top = track.y + 10 + iso_needle_off;
         hui_rect_t needle = {center_x - 1, needle_top, 2, (base_y - needle_top) + 4};
         hui_fill_rect(s, needle, pal->accent);
-        hui_fill_circle(s, (float)center_x, (float)(track.y + 8), 3.0f, pal->accent);
+        hui_fill_circle(s, (float)center_x, (float)(needle_top - 2), 3.0f, pal->accent);
     } else if (pal->reticle_focus) {
-        /* Void: crisp monochrome optical reticle needle */
-        int needle_top = track.y + 12;
+        /* Void: crisp monochrome optical reticle needle (clears ISO LOW/HIGH top rail) */
+        int needle_top = track.y + 12 + iso_needle_off;
         hui_rect_t needle = {center_x - 1, needle_top, 2, (base_y - needle_top) + 4};
         hui_fill_rect(s, needle, pal->accent);
-        hui_rect_t cap = {center_x - 5, track.y + 6, 10, 2};
+        hui_rect_t cap = {center_x - 5, needle_top - 6, 10, 2};
         hui_fill_rect(s, cap, pal->accent);
     } else if (pal->alpha_left_bar) {
         /* Sony Alpha Pro: crisp 3px vertical #FF6611 α center indicator + machined top cap */
-        int needle_top = track.y + 8;
-        hui_rect_t cap = {center_x - 4, track.y + 4, 9, 4};
+        int needle_top = track.y + 8 + iso_needle_off;
+        hui_rect_t cap = {center_x - 4, needle_top - 4, 9, 4};
         hui_fill_rect(s, cap, pal->accent);
         hui_rect_t needle = {center_x - 1, needle_top, 3, (base_y - needle_top) + 4};
         hui_fill_rect(s, needle, pal->accent);
     } else {
-        int needle_top = track.y + 14;
+        int needle_top = track.y + 14 + iso_needle_off;
         hui_rect_t needle = {center_x - 1, needle_top, 3, (base_y - needle_top) + 4};
         hui_fill_rect(s, needle, pal->accent);
         for (int row = 0; row < 10; ++row) {
             int half = 9 - row;
             if (half < 1) half = 1;
-            hui_rect_t tri = {center_x - half, track.y + 4 + row, half * 2 + 1, 1};
+            hui_rect_t tri = {center_x - half, needle_top - 10 + row, half * 2 + 1, 1};
             hui_fill_rect(s, tri, pal->accent);
         }
     }
@@ -1633,66 +1637,6 @@ static void render_picker_scale(hui_surface_t *s, const hui_state_t *st, const h
         hui_setting_format_index(HUI_SET_BRIGHTNESS, st->cam.brightness_idx, val_s, (int)sizeof(val_s));
     }
 
-    if (setting == HUI_SET_ISO) {
-        int lo = 4, hi = 11;
-        hui_iso_dual_gain_indices(st, &lo, &hi);
-        int cur_val = st->cam.iso_idx;
-
-        /* Calm centered hero value — identical visual rhythm to Shutter / Aperture */
-        if (saved_clip.y < 152) {
-            if (pal->caret_ruler) {
-                hui_rect_t pill = {(HUI_WIDTH - 252) / 2, 74, 252, 68};
-                hui_draw_panel(s, pill, 16, pal->surface, pal->accent, 1.5f);
-                hui_draw_text_fit(s, HUI_FONT_VALUE_LG, HUI_FONT_VALUE_MD, pill, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
-                                  pal->accent, val_s, 0);
-            } else {
-                hui_rect_t hero_r = {60, 74, HUI_WIDTH - 120, 64};
-                hui_draw_text_fit(s, HUI_FONT_VALUE_LG, HUI_FONT_VALUE_MD, hero_r, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
-                                  pal->alpha_left_bar ? pal->accent : pal->text_primary, val_s, 0);
-                hui_rect_t underline = {(HUI_WIDTH - 56) / 2, 142, 56, 3};
-                hui_fill_rect(s, underline, pal->accent);
-            }
-        }
-
-        /* Primary row: 3 sparse, calm 1-tap cards (LOW base | HIGH base | AUTO) */
-        if (saved_clip.y < 238 && saved_clip.y + saved_clip.h > 154) {
-            int slot_vals[3] = { lo, hi, 0 };
-            const char *slot_tag[3] = { "LOW", "HIGH", NULL };
-            for (int i = 0; i < 3; ++i) {
-                hui_rect_t cr = hui_layout_iso_dual_card(i);
-                bool active = (cur_val == slot_vals[i]);
-                draw_card_box_state(s, cr, active ? pal->surface_focus : pal->surface, active, false, pal);
-
-                char num_s[16];
-                hui_setting_format_index(HUI_SET_ISO, slot_vals[i], num_s, (int)sizeof(num_s));
-                if (slot_tag[i]) {
-                    hui_rect_t tr = {cr.x + 12, cr.y + 8, cr.w - 24, 16};
-                    hui_draw_text_aligned(s, HUI_FONT_LABEL, tr, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
-                                          active ? pal->accent : pal->teal, slot_tag[i], 0);
-                    hui_rect_t vr = {cr.x + 8, cr.y + 26, cr.w - 16, 42};
-                    hui_draw_text_fit(s, HUI_FONT_VALUE_MD, HUI_FONT_BODY, vr,
-                                      HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
-                                      active ? (pal->pill_dock ? pal->accent : pal->text_primary) : pal->text_primary,
-                                      num_s, 0);
-                } else {
-                    hui_draw_text_fit(s, HUI_FONT_VALUE_MD, HUI_FONT_BODY, cr,
-                                      HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
-                                      active ? (pal->pill_dock ? pal->accent : pal->text_primary) : pal->text_second,
-                                      num_s, 0);
-                }
-            }
-        }
-
-        /* Secondary ruler below (in-between ticks quiet & demoted) */
-        render_scale_ruler(s, st, HUI_SET_ISO, hui_layout_iso_scale_track(), false, pal);
-        hui_set_clip(s, saved_clip);
-
-        if (saved_clip.y + saved_clip.h > 386) {
-            render_inline_ctrls(s, st, setting, pal);
-        }
-        return;
-    }
-
     if (setting == HUI_SET_EV_COMP) {
         hui_rect_t hero_r = {16, 78, 254, 66};
         hui_draw_text_fit(s, HUI_FONT_VALUE_LG, HUI_FONT_VALUE_MD, hero_r, HUI_ALIGN_LEFT, HUI_VALIGN_MIDDLE,
@@ -1736,12 +1680,20 @@ static void render_picker_scale(hui_surface_t *s, const hui_state_t *st, const h
     /* 4 Giant Quick-Preset Buttons (148x74px = 15.6x7.0mm!) */
     if (saved_clip.y + saved_clip.h > 302) {
         hui_preset_item_t presets[HUI_MAX_PRESETS];
-        int pcount = hui_setting_get_presets(setting, presets, HUI_MAX_PRESETS);
+        int pcount = hui_setting_get_presets_for_state(st, setting, presets, HUI_MAX_PRESETS);
         int cur_val = hui_setting_get(st, setting);
+        int iso_lo = -1, iso_hi = -1;
+        if (setting == HUI_SET_ISO) hui_iso_dual_gain_indices(st, &iso_lo, &iso_hi);
         for (int i = 0; i < pcount; ++i) {
             hui_rect_t pr = hui_layout_picker_preset_btn(i, pcount);
             bool active = (cur_val == presets[i].value_idx);
+            bool is_base = (setting == HUI_SET_ISO &&
+                            (presets[i].value_idx == iso_lo || presets[i].value_idx == iso_hi));
             draw_card_box_state(s, pr, active ? pal->surface_focus : pal->surface, active, false, pal);
+            if (is_base) {
+                hui_fill_circle(s, (float)(pr.x + pr.w / 2), (float)(pr.y + 11), 2.5f,
+                                active ? pal->accent : pal->teal);
+            }
             hui_draw_text_fit(s, HUI_FONT_VALUE_MD, HUI_FONT_BODY, pr, HUI_ALIGN_CENTER, HUI_VALIGN_MIDDLE,
                               active ? (pal->pill_dock ? pal->accent : pal->text_primary) : pal->text_second,
                               presets[i].label, 0);

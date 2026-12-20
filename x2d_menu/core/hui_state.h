@@ -234,6 +234,8 @@ void hui_format_dial_legend(const hui_state_t *st, char *out, int cap);
 /* Option list, preset, inline sub-controls, L3, MR Profiles, FIND, Active-Risk Pills */
 int  hui_setting_get_options(hui_setting_id_t id, hui_option_item_t *out_items, int max_items);
 int  hui_setting_get_presets(hui_setting_id_t id, hui_preset_item_t *out_presets, int max_presets);
+int  hui_setting_get_presets_for_state(const hui_state_t *st, hui_setting_id_t id,
+                                       hui_preset_item_t *out_presets, int max_presets);
 int  hui_setting_get_inline_ctrls(hui_setting_id_t id, hui_inline_ctrl_t *out_ctrls, int max_ctrls);
 int  hui_setting_major_stride(hui_setting_id_t id);
 bool hui_setting_is_major_tick(hui_setting_id_t id, int idx);

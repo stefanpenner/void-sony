@@ -1269,10 +1269,8 @@ static hui_rect_t xr_compute_dirty_rect(const hui_state_t *st)
         bool cam_same = hui_memeq(&st->cam, &g_snap.cam, sizeof(st->cam));
         if (cam_same && (st->drag_px_accum != g_snap.drag_px_accum ||
                          st->dragging_scale != g_snap.dragging_scale)) {
-            /* Sub-step touch drag: ONLY the vernier ruler track moved! */
-            hui_rect_t trk = (st->picker_setting == HUI_SET_ISO)
-                ? hui_layout_iso_scale_track()
-                : hui_layout_picker_scale_track();
+            /* Sub-step touch drag: ONLY the 138px vernier ruler track moved! */
+            hui_rect_t trk = hui_layout_picker_scale_track();
             return trk;
         }
         if (cam_differs_only_in_setting(&g_snap.cam, &st->cam, st->picker_setting)) {

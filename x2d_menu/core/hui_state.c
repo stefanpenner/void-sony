@@ -2376,6 +2376,19 @@ int hui_setting_get_presets(hui_setting_id_t id, hui_preset_item_t *out, int max
     return n;
 }
 
+int hui_setting_get_presets_for_state(const hui_state_t *st, hui_setting_id_t id,
+                                      hui_preset_item_t *out, int max_presets) {
+    if (id == HUI_SET_ISO && st && st->cam.shoot_mode == HUI_MODE_MOVIE && st->cam.picture_prof_idx == 1) {
+        static const hui_preset_item_t p_iso_slog3[] = {
+            {"AUTO", 0}, {"800", 13}, {"2500", 18}, {"12800", 25}
+        };
+        int c = 4 < max_presets ? 4 : max_presets;
+        for (int i = 0; i < c; ++i) out[i] = p_iso_slog3[i];
+        return c;
+    }
+    return hui_setting_get_presets(id, out, max_presets);
+}
+
 int hui_setting_get_inline_ctrls(hui_setting_id_t id, hui_inline_ctrl_t *out, int max_ctrls) {
     int n = 0;
     #define ADD_INLINE(lbl, sid) do { \

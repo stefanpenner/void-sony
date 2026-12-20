@@ -37,8 +37,6 @@ hui_rect_t hui_layout_picker_back_btn(void);
 hui_rect_t hui_layout_picker_more_btn(void);
 hui_rect_t hui_layout_picker_done_btn(void);
 hui_rect_t hui_layout_picker_scale_track(void);
-hui_rect_t hui_layout_iso_dual_card(int slot);   /* 0=LOW GAIN, 1=HIGH GAIN, 2=AUTO */
-hui_rect_t hui_layout_iso_scale_track(void);     /* Secondary fine/between-gain ISO ruler */
 hui_rect_t hui_layout_picker_minus_btn(void);
 hui_rect_t hui_layout_picker_plus_btn(void);
 hui_rect_t hui_layout_picker_preset_btn(int idx, int count);
